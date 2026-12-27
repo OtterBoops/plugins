@@ -41,6 +41,8 @@ type (
 		Addresses []netip.Addr `json:"addresses"`
 		// Disabled withdraws all names of this machine.
 		Disabled bool `json:"disabled"`
+		// Reverse also publishes a PTR record for each address.
+		Reverse bool `json:"reverse"`
 	}
 
 	container struct {
@@ -54,7 +56,9 @@ type (
 	}
 
 	record struct {
-		Name      string       `json:"name"`
+		Name string `json:"name"`
+		// Target is the name a PTR record points to. It is empty for host names.
+		Target    string       `json:"target"`
 		Container string       `json:"container"`
 		State     string       `json:"state"`
 		Detail    string       `json:"detail"`
@@ -81,6 +85,7 @@ const (
 	duplicate = "duplicate"
 	invalid   = "invalid"
 	noAddress = "no-ip"
+	noZone    = "no-zone"
 
 	otherMachine = "Published by another machine"
 	fullCheck    = 15 * time.Minute
@@ -98,12 +103,13 @@ func main() {
 	plugin.Register(plugin.Plugin{
 		ID:      "dns-sync",
 		Name:    "DNS sync",
-		Version: "1.2.3",
+		Version: "1.3.0",
 		Author:  "Arcane",
 		Description: "Publish running containers in your DNS zone and remove them when they stop. " +
 			"Uses RFC 2136 updates with a TSIG key, and marks its records with DHCID (RFC 4701). Existing names are never changed.\n\n" +
 			"Allow background access, then set the server, zone and key on the plugin's page. " +
-			"The key must be allowed to update A, AAAA and DHCID records.\n\n" +
+			"The key must be allowed to update A, AAAA and DHCID records. " +
+			"For reverse DNS, it must also be allowed to update PTR and DHCID records in your reverse zones.\n\n" +
 			"To keep records after a reinstall, set a unique `owner` under `plugins.dns-sync.config` in each machine's `plugins.yaml`.",
 		Permissions: []string{"containers:list"},
 		RBAC:        plugin.RBAC{Permissions: []string{"status", "save", "secret"}},
@@ -167,6 +173,7 @@ func showStatus(ctx plugin.Context) error {
 			Network:   cfg.Network,
 			Addresses: cfg.Addresses,
 			Disabled:  cfg.Disabled,
+			Reverse:   cfg.Reverse,
 		}
 	}
 	if current := last.Load(); current != nil {
@@ -291,7 +298,7 @@ func (s *status) issues() string {
 func (s *status) settled() map[string]record {
 	records := make(map[string]record, len(s.Records))
 	for _, item := range s.Records {
-		if item.State == synced || (item.State == exists && item.Detail != otherMachine) {
+		if item.State == synced || item.State == noZone || (item.State == exists && item.Detail != otherMachine) {
 			records[item.Name] = item
 		}
 	}
@@ -308,35 +315,74 @@ func reconcile(ctx plugin.Context, cfg settings, settled map[string]record) ([]r
 		return nil, err
 	}
 	records, rejected := desired(cfg, containers)
+	settle(records, settled)
+	err = update(ctx, cfg, "names", records)
+	if err == nil {
+		reverse := make(map[string]record)
+		if cfg.Reverse {
+			reverse = pointers(records)
+		}
+		settle(reverse, settled)
+		err = update(ctx, cfg, "pointers", reverse)
+		maps.Copy(records, reverse)
+	}
+	return slices.SortedFunc(slices.Values(slices.AppendSeq(rejected, maps.Values(records))), func(a, b record) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Container, b.Container))
+	}), err
+}
+
+// settle keeps the earlier result of each record that did not change.
+func settle(records, settled map[string]record) {
 	for name, item := range records {
-		if old, ok := settled[name]; ok && slices.Equal(old.Addresses, item.Addresses) {
+		if old, ok := settled[name]; ok && old.Target == item.Target && slices.Equal(old.Addresses, item.Addresses) {
 			records[name] = record{
 				Name:      name,
+				Target:    item.Target,
 				Container: item.Container,
 				State:     old.State,
 				Addresses: item.Addresses,
 			}
 		}
 	}
-	err = update(ctx, cfg, records)
-	return slices.SortedFunc(slices.Values(slices.AppendSeq(rejected, maps.Values(records))), func(a, b record) int {
-		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Container, b.Container))
-	}), err
 }
 
-// update publishes the records and replaces each one with its result.
-func update(ctx plugin.Context, cfg settings, records map[string]record) error {
-	id, err := identity(ctx, cfg.Owner)
-	if err != nil {
-		return err
+// pointers returns the PTR records of the published names. An address with several names has no single right answer, so it gets none.
+func pointers(records map[string]record) map[string]record {
+	owners := make(map[netip.Addr][]record)
+	for _, item := range records {
+		if item.State != synced {
+			continue
+		}
+		for _, addr := range item.Addresses {
+			owners[addr] = append(owners[addr], item)
+		}
 	}
-	saved, err := loadNames(ctx)
+	reverse := make(map[string]record, len(owners))
+	for addr, items := range owners {
+		name, err := dns.ReverseAddr(addr.WithZone("").String())
+		if err != nil || len(items) > 1 {
+			continue
+		}
+		reverse[name] = record{
+			Name:      name,
+			Target:    items[0].Name,
+			Container: items[0].Container,
+			State:     pending,
+			Addresses: []netip.Addr{addr},
+		}
+	}
+	return reverse
+}
+
+// update publishes the records and replaces each one with its result. The storage key remembers what to withdraw later.
+func update(ctx plugin.Context, cfg settings, key string, records map[string]record) error {
+	saved, err := loadNames(ctx, key)
 	if err != nil {
 		return err
 	}
 	names := slices.Compact(slices.Sorted(slices.Values(slices.AppendSeq(slices.Clone(saved), maps.Keys(records)))))
 	// Save new names first. A crash after publishing would otherwise leave records nobody removes.
-	if saveErr := saveNames(ctx, saved, names); saveErr != nil {
+	if saveErr := saveNames(ctx, key, saved, names); saveErr != nil {
 		return saveErr
 	}
 	due := func(name string) bool {
@@ -345,6 +391,10 @@ func update(ctx plugin.Context, cfg settings, records map[string]record) error {
 	}
 	if !slices.ContainsFunc(names, due) {
 		return nil
+	}
+	id, err := identity(ctx, cfg.Owner)
+	if err != nil {
+		return err
 	}
 	server, err := dial(ctx, cfg, id)
 	if err != nil {
@@ -360,16 +410,16 @@ func update(ctx plugin.Context, cfg settings, records map[string]record) error {
 		}
 		item, want := records[name]
 		if want {
-			err = server.publish(ctx, name, item.Addresses)
+			err = server.publish(ctx, item)
 		} else {
 			err = server.withdraw(ctx, name)
 		}
-		moved := !dns.IsSubDomain(cfg.Zone, name) // Published before the zone setting changed.
+		moved := !isReverse(name) && !dns.IsSubDomain(cfg.Zone, name) // Published before the zone setting changed.
 		result, known := errors.AsType[rejection](err)
 		switch {
 		case err == nil:
 			result = rejection{State: synced}
-		case moved && errors.Is(err, errNotAuth):
+		case (moved || isReverse(name)) && errors.Is(err, errNotAuth):
 			result = rejection{State: failed, Detail: "NOTAUTH"}
 		case !known:
 			return fmt.Errorf("update %s: %w", name, err)
@@ -377,6 +427,7 @@ func update(ctx plugin.Context, cfg settings, records map[string]record) error {
 		if want || err != nil {
 			records[name] = record{
 				Name:      name,
+				Target:    item.Target,
 				Container: item.Container,
 				State:     result.State,
 				Detail:    result.Detail,
@@ -388,7 +439,7 @@ func update(ctx plugin.Context, cfg settings, records map[string]record) error {
 			kept = append(kept, name)
 		}
 	}
-	return saveNames(ctx, names, kept)
+	return saveNames(ctx, key, names, kept)
 }
 
 // identity returns this machine's DUID-UUID (RFC 6355), which DHCID records are derived from.
@@ -450,6 +501,7 @@ func parseSettings(raw map[string]any) (settings, error) {
 		Network:   cfg.Network,
 		Addresses: cfg.Addresses,
 		Disabled:  cfg.Disabled,
+		Reverse:   cfg.Reverse,
 	}, nil
 }
 
@@ -529,10 +581,10 @@ func desired(cfg settings, containers []container) (map[string]record, []record)
 	return records, rejected
 }
 
-func loadNames(ctx plugin.Context) ([]string, error) {
+func loadNames(ctx plugin.Context, key string) ([]string, error) {
 	value, err := ctx.Call(plugin.Request{
 		Operation: "storage.get",
-		Path:      map[string]string{"key": "names"},
+		Path:      map[string]string{"key": key},
 	})
 	if err != nil {
 		return nil, err
@@ -547,13 +599,13 @@ func loadNames(ctx plugin.Context) ([]string, error) {
 	return names, nil
 }
 
-func saveNames(ctx plugin.Context, previous, names []string) error {
+func saveNames(ctx plugin.Context, key string, previous, names []string) error {
 	if slices.Equal(previous, names) {
 		return nil
 	}
 	_, err := ctx.Call(plugin.Request{
 		Operation: "storage.set",
-		Path:      map[string]string{"key": "names"},
+		Path:      map[string]string{"key": key},
 		Body:      names,
 	})
 	return err
