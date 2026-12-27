@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  header, .actions, .controls, .toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  header {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+  }
+  .controls, .actions { flex-wrap: wrap; }
+  select, button {
+    min-height: 2rem;
+    padding: 0.375rem 0.625rem;
+    border-radius: calc(var(--radius) - 6px);
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--foreground);
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  select {
+    background: color-mix(in srgb, var(--input) 75%, transparent);
+    padding-right: 1.75rem;
+  }
+  option { background: var(--popover); color: var(--popover-foreground); }
+  button:hover:enabled { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.primary {
+    border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+  }
+  button.primary:hover:enabled { background: color-mix(in srgb, var(--primary) 20%, transparent); }
+
+  .toggle {
+    gap: 0.5rem;
+    cursor: pointer;
+    user-select: none;
+    color: var(--muted-foreground);
+    font-size: 0.875rem;
+  }
+  .toggle input {
+    appearance: none;
+    width: 2.25rem;
+    height: 1.25rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--input) 60%, transparent);
+    position: relative;
+    transition: border-color 150ms, background-color 150ms;
+    cursor: pointer;
+    margin: 0;
+    flex: none;
+  }
+  .toggle input::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: calc(1.25rem - 6px);
+    height: calc(1.25rem - 6px);
+    border-radius: 50%;
+    background: var(--muted-foreground);
+    transition: transform 150ms, background-color 150ms;
+  }
+  .toggle input:checked {
+    border-color: color-mix(in srgb, var(--primary) 60%, transparent);
+    background: color-mix(in srgb, var(--primary) 18%, transparent);
+  }
+  .toggle input:checked::after {
+    transform: translateX(1rem);
+    background: var(--primary);
+  }
+  .toggle input:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .notice {
+    margin: 0.75rem 0 0;
+    color: var(--muted-foreground);
+    font-size: 0.8125rem;
+  }
+  .notice.err { color: var(--destructive); overflow-wrap: anywhere; }
+
+  section {
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--border);
+    padding-top: 0.75rem;
+    overflow-x: auto;
+  }
+  table { width: 100%; border-collapse: collapse; }
+  thead, td { color: var(--muted-foreground); }
+  th, td { padding: 0.75rem 0; text-align: left; }
+  td, th + th { padding-left: 1rem; }
+  thead th { font-size: 0.8125rem; font-weight: 500; white-space: nowrap; }
+  thead tr, tbody tr:not(:last-child) { border-bottom: 1px solid var(--border); }
+  tbody th { font-weight: 500; color: var(--card-foreground); white-space: nowrap; }
+  th:last-child, td:last-child { text-align: right; }
+  td:last-child .toggle { justify-content: flex-end; }
+  code {
+    padding: 0.125rem 0.375rem;
+    border-radius: calc(var(--radius) - 6px);
+    background: var(--muted);
+    font-size: 0.75rem;
+    word-break: break-all;
+  }
+  .badge {
+    display: inline-block;
+    padding: 0.125rem 0.45rem;
+    border-radius: calc(var(--radius) - 6px);
+    border: 1px solid var(--border);
+    font-size: 0.75rem;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+  }
+  .badge.warn {
+    border-color: color-mix(in srgb, var(--warning, #eab308) 40%, transparent);
+    color: var(--warning, #eab308);
+  }
+  .empty { text-align: center; padding: 2rem 0; color: var(--muted-foreground); }
+  footer {
+    margin-top: 1rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+    color: var(--muted-foreground);
+    font-size: 0.75rem;
+  }
+  footer a { color: var(--foreground); text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+
+  @media (max-width: 44rem) {
+    tr > :nth-child(2), tr > :nth-child(3) { display: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="controls">
+    <select id="envSelect" aria-label="Environment" hidden></select>
+    <label class="toggle">
+      <input id="dryRun" type="checkbox" />
+      <span>Dry run</span>
+    </label>
+  </div>
+  <div class="actions">
+    <button id="refreshBtn" type="button">Refresh</button>
+    <button id="saveBtn" type="button">Save</button>
+    <button id="runBtn" type="button" class="primary">Run now</button>
+  </div>
+</header>
+<p id="banner" class="notice" hidden></p>
+
+<section>
+  <table>
+    <thead>
+      <tr>
+        <th>Container</th>
+        <th>Stack</th>
+        <th>Image</th>
+        <th>State</th>
+        <th>Update</th>
+      </tr>
+    </thead>
+    <tbody id="rows">
+      <tr><td colspan="5" class="empty">Loading stopped containers...</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<footer>
+  Source &amp; issues: <a href="https://github.com/OtterBoops/arcane-update-stopped" target="_blank" rel="noopener noreferrer">OtterBoops/arcane-update-stopped</a>
+</footer>
+
+<script>
+(() => {
+  const envSelect = document.getElementById("envSelect");
+  const dryRunEl = document.getElementById("dryRun");
+  const refreshBtn = document.getElementById("refreshBtn");
+  const saveBtn = document.getElementById("saveBtn");
+  const runBtn = document.getElementById("runBtn");
+  const bannerEl = document.getElementById("banner");
+  const rowsEl = document.getElementById("rows");
+
+  let envs = [];
+  let activeEnvId = "";
+  let excluded = new Set();
+
+  function setBanner(text, isErr = false) {
+    bannerEl.textContent = text;
+    bannerEl.classList.toggle("err", isErr);
+    bannerEl.hidden = !text;
+  }
+
+  function setBusy(v) {
+    refreshBtn.disabled = v;
+    saveBtn.disabled = v;
+    runBtn.disabled = v;
+    dryRunEl.disabled = v;
+  }
+
+  function currentEnv() {
+    return envs.find((e) => e.environment.id === activeEnvId) || envs[0];
+  }
+
+  function render() {
+    const entry = currentEnv();
+    if (!entry) {
+      rowsEl.innerHTML = '<tr><td colspan="5" class="empty">No environments available.</td></tr>';
+      return;
+    }
+
+    const { settings = {}, containers = [], lastRun } = entry.data || {};
+    dryRunEl.checked = Boolean(settings.dryRun);
+    excluded = new Set((settings.exclude || "").split(",").map((s) => s.trim()).filter(Boolean));
+
+    if (lastRun && lastRun.summary) {
+      const when = lastRun.at ? new Date(lastRun.at).toLocaleTimeString() : "";
+      const extra = lastRun.errors?.length ? " | errors: " + lastRun.errors.join("; ") : "";
+      setBanner(`Last run${when ? " (" + when + ")" : ""}: ${lastRun.summary}${extra}`, Boolean(lastRun.errors?.length));
+    }
+
+    if (!containers.length) {
+      rowsEl.innerHTML = '<tr><td colspan="5" class="empty">No stopped containers on this environment.</td></tr>';
+      return;
+    }
+
+    rowsEl.innerHTML = "";
+    for (const c of containers) {
+      const tr = document.createElement("tr");
+      const isOff = c.labelOptOut || excluded.has(c.name) || (c.project && excluded.has(c.project));
+
+      const thName = document.createElement("th");
+      thName.scope = "row";
+      thName.textContent = c.name;
+
+      const tdProj = document.createElement("td");
+      tdProj.textContent = c.project || "-";
+
+      const tdImg = document.createElement("td");
+      const code = document.createElement("code");
+      code.textContent = c.image;
+      if (c.imageId) code.title = c.imageId;
+      tdImg.appendChild(code);
+
+      const tdState = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = c.state;
+      tdState.appendChild(badge);
+
+      const tdAct = document.createElement("td");
+      if (c.labelOptOut) {
+        const opt = document.createElement("span");
+        opt.className = "badge warn";
+        opt.textContent = "label opt-out";
+        tdAct.appendChild(opt);
+      } else {
+        const lbl = document.createElement("label");
+        lbl.className = "toggle";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = !isOff;
+        cb.addEventListener("change", () => {
+          if (cb.checked) {
+            excluded.delete(c.name);
+            if (c.project) excluded.delete(c.project);
+          } else {
+            excluded.add(c.name);
+          }
+          setBanner("Unsaved changes.");
+        });
+        lbl.appendChild(cb);
+        tdAct.appendChild(lbl);
+      }
+
+      tr.append(thName, tdProj, tdImg, tdState, tdAct);
+      rowsEl.appendChild(tr);
+    }
+  }
+
+  async function load() {
+    setBusy(true);
+    try {
+      const reply = await arcane.call("status");
+      envs = reply.byEnvironment || [];
+      if (!activeEnvId && envs.length) activeEnvId = envs[0].environment.id;
+
+      envSelect.innerHTML = "";
+      for (const e of envs) {
+        const opt = document.createElement("option");
+        opt.value = e.environment.id;
+        opt.textContent = e.environment.name;
+        opt.selected = e.environment.id === activeEnvId;
+        envSelect.appendChild(opt);
+      }
+      envSelect.hidden = envs.length <= 1;
+
+      if (reply.failedEnvironments?.length) {
+        setBanner(reply.failedEnvironments.map((f) => `${f.environment.name}: ${f.message}`).join(" | "), true);
+      } else {
+        setBanner("");
+      }
+      render();
+    } catch (err) {
+      setBanner(err?.message || String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save() {
+    if (!activeEnvId) return;
+    setBusy(true);
+    try {
+      await arcane.call("save", {
+        exclude: Array.from(excluded).sort().join(","),
+        dryRun: dryRunEl.checked,
+      }, { environments: [activeEnvId] });
+      await load();
+      setBanner("Saved.");
+    } catch (err) {
+      setBanner(err?.message || String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runNow() {
+    if (!activeEnvId) return;
+    setBusy(true);
+    setBanner("Started update activity...");
+    try {
+      await arcane.call("save", {
+        exclude: Array.from(excluded).sort().join(","),
+        dryRun: dryRunEl.checked,
+      }, { environments: [activeEnvId] });
+      await arcane.call("run", {}, { environments: [activeEnvId] });
+      setBanner("Update activity queued - check Activities or click Refresh.");
+    } catch (err) {
+      setBanner(err?.message || String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  envSelect.addEventListener("change", () => {
+    activeEnvId = envSelect.value;
+    setBanner("");
+    render();
+  });
+  dryRunEl.addEventListener("change", () => setBanner("Unsaved changes."));
+  refreshBtn.addEventListener("click", load);
+  saveBtn.addEventListener("click", save);
+  runBtn.addEventListener("click", runNow);
+
+  load();
+})();
+</script>
+</body>
+</html>

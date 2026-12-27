@@ -68,7 +68,7 @@ func main() {
 			},
 		},
 		Frontend: plugin.Frontend{
-			Entry: "dist/index.html",
+			Entry: "index.html",
 			Navigation: plugin.Navigation{
 				Title: "Update stopped",
 				Icon:  "refresh-cw",
