@@ -98,7 +98,7 @@ func main() {
 	plugin.Register(plugin.Plugin{
 		ID:      "dns-sync",
 		Name:    "DNS sync",
-		Version: "1.2.1",
+		Version: "1.2.2",
 		Author:  "Arcane",
 		Description: "Publish running containers in your DNS zone and remove them when they stop. " +
 			"Uses RFC 2136 updates with a TSIG key, and marks its records with DHCID (RFC 4701). Existing names are never changed.\n\n" +

@@ -6,6 +6,9 @@ allowBuilds:
   sharp: true
   workerd: true
 
+minimumReleaseAgeExclude:
+  - "@getarcaneapp/ui@3.5.0"
+
 # Inline builds have no version endpoint on the host when the frame regains focus.
 patchedDependencies:
   "@sveltejs/kit@3.5.3": patches/sveltekit-inline-version.patch

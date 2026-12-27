@@ -39,7 +39,7 @@ func main() {
 	plugin.Register(plugin.Plugin{
 		ID:      pluginID,
 		Name:    "Update stopped",
-		Version: "1.0.0",
+		Version: "1.0.1",
 		Author:  "OtterBoops",
 		Description: "Update stopped containers (created or exited) without starting them whenever Arcane runs its updater.\n\n" +
 			"Allow background access (`image-updates:apply`) so hooks fire on both scheduled auto-updates and manual updater runs.\n\n" +
@@ -68,7 +68,7 @@ func main() {
 			},
 		},
 		Frontend: plugin.Frontend{
-			Entry: "index.html",
+			Entry: "dist/index.html",
 			Navigation: plugin.Navigation{
 				Title: "Update stopped",
 				Icon:  "refresh-cw",

@@ -1,0 +1,23 @@
+{
+  "name": "update-stopped",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vp build"
+  },
+  "devDependencies": {
+    "@getarcaneapp/ui": "3.5.0",
+    "@iconify-json/simple-icons": "1.2.107",
+    "@iconify-json/solar": "1.2.18",
+    "@iconify-json/svg-spinners": "1.2.4",
+    "@sveltejs/adapter-static": "4.0.1",
+    "@sveltejs/kit": "3.5.3",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@tailwindcss/vite": "4.3.5",
+    "bits-ui": "2.24.3",
+    "svelte": "5.62.0",
+    "tailwindcss": "4.3.5",
+    "unplugin-icons": "24.0.1",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001"
+  }
+}

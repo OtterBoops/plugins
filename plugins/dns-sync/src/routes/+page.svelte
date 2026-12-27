@@ -14,18 +14,34 @@
 </script>
 
 <script lang="ts">
+  import * as Alert from "@getarcaneapp/ui/alert";
+  import { ArcaneButton, ButtonTooltip } from "@getarcaneapp/ui/arcane-button";
+  import * as ArcaneTooltip from "@getarcaneapp/ui/arcane-tooltip";
+  import { Badge, type BadgeVariant } from "@getarcaneapp/ui/badge";
+  import { ArrowLeftIcon, ArrowRightIcon, SearchIcon } from "@getarcaneapp/ui/icons";
+  import { Input } from "@getarcaneapp/ui/input";
+  import * as InputGroup from "@getarcaneapp/ui/input-group";
+  import { Label } from "@getarcaneapp/ui/label";
+  import * as Select from "@getarcaneapp/ui/select";
+  import * as Table from "@getarcaneapp/ui/table";
+  import * as Tooltip from "@getarcaneapp/ui/tooltip";
   import { onMount } from "svelte";
+  import SettingsIcon from "virtual:icons/solar/settings-bold";
+
+  import "../app.css";
 
   const pageSize = 20;
-  const states: Record<State, { label: string; tone: string }> = {
-    synced: { label: "Synced", tone: "success" },
-    pending: { label: "Pending", tone: "warning" },
-    exists: { label: "Exists", tone: "info" },
-    refused: { label: "Refused", tone: "destructive" },
-    failed: { label: "Failed", tone: "destructive" },
-    duplicate: { label: "Duplicate", tone: "destructive" },
-    invalid: { label: "Invalid name", tone: "destructive" },
-    "no-ip": { label: "No IP", tone: "muted-foreground" },
+  const algorithms = ["hmac-sha256", "hmac-sha384", "hmac-sha512", "hmac-sha224", "hmac-sha1"];
+  const list = "divide-y divide-border/50 rounded-lg border border-border/70 *:grid *:items-center *:gap-x-8 *:gap-y-2 *:px-5 *:py-3 md:*:grid-cols-[minmax(0,1fr)_minmax(12rem,22rem)]";
+  const states: Record<State, { label: string; badge: BadgeVariant; dot: string }> = {
+    synced: { label: "Synced", badge: "green", dot: "bg-success" },
+    pending: { label: "Pending", badge: "amber", dot: "bg-warning" },
+    exists: { label: "Exists", badge: "blue", dot: "bg-info" },
+    refused: { label: "Refused", badge: "red", dot: "bg-destructive" },
+    failed: { label: "Failed", badge: "red", dot: "bg-destructive" },
+    duplicate: { label: "Duplicate", badge: "red", dot: "bg-destructive" },
+    invalid: { label: "Invalid name", badge: "red", dot: "bg-destructive" },
+    "no-ip": { label: "No IP", badge: "gray", dot: "bg-muted-foreground" },
   };
 
   let status = $state.raw<Reply<Status>>();
@@ -65,6 +81,15 @@
     return name.replace(/\.$/, "");
   }
 
+  function sources(networks: string[]) {
+    return [
+      { value: "off", label: "Don't sync" },
+      { value: "network:", label: "All networks" },
+      ...networks.map((network) => ({ value: "network:" + network, label: network })),
+      { value: "fixed", label: "Fixed IP" },
+    ];
+  }
+
   async function readSettings() {
     const networks = new Map<string, string[]>();
     try {
@@ -93,7 +118,7 @@
   }
 
   function explain(cause: unknown) {
-    return cause instanceof Error ? cause.message : String(cause);
+    return (cause as Error)?.message || String(cause);
   }
 
   async function load() {
@@ -163,221 +188,149 @@
   });
 </script>
 
-{#each problems as problem (problem)}
-  <p role="alert">{problem}</p>
-{/each}
+{#snippet badge(state: State)}
+  <Badge variant={states[state].badge} size="sm">{states[state].label}</Badge>
+{/snippet}
 
-{#if form}
-  <form onsubmit={save}>
-    <div class="list">
-      <label class="row"><span>DNS server</span><input required placeholder="192.168.1.2" bind:value={form.server} /></label>
-      <label class="row"><span>Zone</span><input required placeholder="home.example.com" bind:value={form.zone} /></label>
-      <label class="row"><span>Key name</span><input required bind:value={form.key} /></label>
-      <label class="row">
-        <span>Secret</span>
-        <input type="password" autocomplete="off" required={!configured} placeholder={configured ? "Unchanged" : ""} bind:value={form.secret} />
-      </label>
-      <label class="row">
-        <span>Algorithm</span>
-        <select bind:value={form.algorithm}>
-          {#each ["hmac-sha256", "hmac-sha384", "hmac-sha512", "hmac-sha224", "hmac-sha1"] as algorithm (algorithm)}
-            <option>{algorithm}</option>
-          {/each}
-        </select>
-      </label>
-    </div>
-    <h2>Environments</h2>
-    <div class="list">
-      {#each form.environments as item (item.id)}
-        <div class="row">
-          <span>{item.name}</span>
-          <div class="source">
-            <select aria-label="Sync {item.name}" bind:value={item.source}>
-              <option value="off">Don't sync</option>
-              <option value="network:">All networks</option>
-              {#each item.networks as network (network)}<option value="network:{network}">{network}</option>{/each}
-              <option value="fixed">Fixed IP</option>
-            </select>
-            {#if item.source === "fixed"}
-              <input aria-label="Fixed IP for {item.name}" required placeholder="192.168.1.10" bind:value={item.addresses} />
-            {/if}
+<Tooltip.Provider>
+  <ButtonTooltip />
+  <main class="flex flex-col">
+    {#if problems.length}
+      <div class="flex flex-col gap-2 px-4 pt-4">
+        {#each problems as problem (problem)}
+          <Alert.Root variant="destructive-subtle" size="sm">
+            <Alert.Description class="wrap-anywhere">{problem}</Alert.Description>
+          </Alert.Root>
+        {/each}
+      </div>
+    {/if}
+
+    {#if form}
+      <form class="mx-auto flex w-full max-w-4xl flex-col gap-3 p-5" onsubmit={save}>
+        <div class={list}>
+          <div>
+            <Label for="server" weight="semibold">DNS server</Label>
+            <Input id="server" required placeholder="192.168.1.2" bind:value={form.server} />
+          </div>
+          <div>
+            <Label for="zone" weight="semibold">Zone</Label>
+            <Input id="zone" required placeholder="home.example.com" bind:value={form.zone} />
+          </div>
+          <div>
+            <Label for="key" weight="semibold">Key name</Label>
+            <Input id="key" required bind:value={form.key} />
+          </div>
+          <div>
+            <Label for="secret" weight="semibold">Secret</Label>
+            <Input id="secret" type="password" autocomplete="off" required={!configured} placeholder={configured ? "Unchanged" : ""} bind:value={form.secret} />
+          </div>
+          <div>
+            <Label for="algorithm" weight="semibold">Algorithm</Label>
+            <Select.Root type="single" bind:value={form.algorithm}>
+              <Select.Trigger id="algorithm" class="w-full"><span>{form.algorithm}</span></Select.Trigger>
+              <Select.Content>
+                {#each algorithms as algorithm (algorithm)}<Select.Item value={algorithm} />{/each}
+              </Select.Content>
+            </Select.Root>
           </div>
         </div>
-      {/each}
-    </div>
-    <footer>
-      <button type="button" class="outline" onclick={() => { form = undefined; errors = []; }}>Cancel</button>
-      <button class="primary" disabled={busy}>Save</button>
-    </footer>
-  </form>
-{:else if status}
-  <div class="toolbar">
-    <label class="search">
-      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>
-      <input type="search" aria-label="Search" placeholder="Search…" bind:value={search} oninput={() => (page = 0)} />
-    </label>
-    <div class="stats">
-      {#each counts as { state, count } (state)}
-        <button
-          class="stat"
-          style:--tone="var(--{states[state].tone})"
-          aria-pressed={selected === state}
-          onclick={() => { selected = selected === state ? undefined : state; page = 0; }}
-        >
-          <i></i><strong>{count}</strong>{states[state].label}
-        </button>
-      {/each}
-    </div>
-    <nav aria-label="Pagination">
-      {#if matches.length}
-        <span>{current * pageSize + 1}–{current * pageSize + rows.length} of {matches.length}</span>
-      {/if}
-      {#if matches.length > pageSize}
-        <button class="icon ghost" aria-label="Previous page" disabled={!current} onclick={() => (page = current - 1)}>
-          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6" /></svg>
-        </button>
-        <button class="icon ghost" aria-label="Next page" disabled={(current + 1) * pageSize >= matches.length} onclick={() => (page = current + 1)}>
-          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" /></svg>
-        </button>
-      {/if}
-      <button class="primary sync" disabled={busy} onclick={sync}>
-        <svg class:spin={busy} aria-hidden="true" viewBox="0 0 24 24"><path d="M21 10a9 9 0 1 0-2.5 8.2M21 4v6h-6" /></svg>
-        {busy ? "Syncing…" : "Sync now"}
-      </button>
-      <button class="icon outline" aria-label="Settings" title="Settings" onclick={async () => (form = await readSettings())}>
-        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9" /><circle cx="16" cy="7" r="3" /><circle cx="8" cy="17" r="3" /></svg>
-      </button>
-    </nav>
-  </div>
-  <div class="table">
-    <table>
-      <thead>
-        <tr><th>Name</th><th>Status</th>{#if environments.length > 1}<th>Environment</th>{/if}<th>IP address</th></tr>
-      </thead>
-      <tbody>
-        {#each rows as item (`${item.environment.id}/${item.container}/${item.name}`)}
-          <tr>
-            <th scope="row" title={item.container}>{item.label}<span>{item.zone}</span></th>
-            <td><span class="badge" style:--tone="var(--{states[item.state].tone})" title={item.detail || undefined}>{states[item.state].label}</span></td>
-            {#if environments.length > 1}<td class="muted">{item.environment.name}</td>{/if}
-            <td class="address">{item.addresses.join(", ") || "—"}</td>
-          </tr>
-        {:else}
-          <tr><td class="empty" colspan="4">No records</td></tr>
-        {/each}
-      </tbody>
-    </table>
-  </div>
-{/if}
-
-<style>
-  /* Sizes and colors follow Arcane's own table, toolbar and settings components. */
-  :global(body) { padding: 0; }
-  p[role="alert"] { margin: 0; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); color: var(--destructive); overflow-wrap: anywhere; }
-  svg { width: 1rem; height: 1rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-
-  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.75rem 1rem; }
-  .toolbar button { box-shadow: none; }
-  .search { position: relative; width: 16rem; color: var(--muted-foreground); }
-  .search svg { position: absolute; left: 0.75rem; top: 0.625rem; }
-  .toolbar .search input { padding-left: 2.25rem; }
-  input, select {
-    width: 100%;
-    height: 2.25rem;
-    padding: 0.25rem 0.75rem;
-    border-radius: calc(var(--radius) - 2px);
-    background: color-mix(in oklab, var(--input) 80%, transparent);
-    color: var(--foreground);
-  }
-  option { background: var(--popover); color: var(--popover-foreground); }
-  ::placeholder { color: var(--muted-foreground); opacity: 1; }
-
-  .stats { display: flex; flex-wrap: wrap; gap: 0.25rem; }
-  .toolbar .stat {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    min-height: 1.75rem;
-    padding: 0 0.5rem;
-    background: none;
-    color: var(--muted-foreground);
-    font-size: 0.75rem;
-  }
-  .stat strong { color: var(--foreground); font-size: 0.875rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-  .stat i { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--tone); }
-  .toolbar .stat:hover { background: color-mix(in oklab, var(--foreground) 5%, transparent); filter: none; }
-  .toolbar .stat[aria-pressed="true"] {
-    border-color: color-mix(in oklab, var(--primary) 30%, transparent);
-    background: color-mix(in oklab, var(--primary) 10%, transparent);
-  }
-
-  nav { display: flex; align-items: center; gap: 0.25rem; margin-left: auto; color: var(--muted-foreground); }
-  nav span { padding: 0 0.25rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .icon { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 0; }
-  .ghost { background: none; color: var(--foreground); }
-  .outline {
-    border-color: color-mix(in oklab, var(--border) 80%, transparent);
-    background: color-mix(in oklab, var(--card) 70%, transparent);
-    color: var(--foreground);
-  }
-  .ghost:hover:enabled, .outline:hover:enabled { background: color-mix(in oklab, var(--accent) 50%, transparent); filter: none; }
-
-  .table { padding: 0 0.5rem 0.5rem; overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { padding: 0.75rem 1rem; text-align: left; white-space: nowrap; }
-  thead th {
-    height: 2.5rem;
-    padding-block: 0;
-    background: color-mix(in oklab, var(--foreground) 5%, var(--background));
-    color: var(--muted-foreground);
-    font-size: 0.8125rem;
-    font-weight: 500;
-  }
-  tr > :first-child { padding-left: 1.5rem; border-radius: var(--radius) 0 0 var(--radius); }
-  tr > :last-child { padding-right: 1.5rem; border-radius: 0 var(--radius) var(--radius) 0; }
-  tbody tr:not(:last-child) { border-bottom: 1px solid color-mix(in oklab, var(--border) 40%, transparent); }
-  tbody tr > * { transition: background-color 150ms; }
-  tbody tr:hover > :not(.empty) { background: color-mix(in oklab, var(--primary) 8%, transparent); }
-  tbody th { font-weight: 500; }
-  tbody th span, .muted { color: var(--muted-foreground); font-weight: 400; }
-  .address { font-family: var(--font-mono, monospace); }
-  tbody .empty { padding: 3rem; text-align: center; color: var(--muted-foreground); }
-  .badge {
-    display: inline-block;
-    padding: 0.125rem 0.5rem;
-    border: 1px solid color-mix(in oklab, var(--tone) 25%, transparent);
-    border-radius: calc(var(--radius) - 4px);
-    background: color-mix(in oklab, var(--tone) 10%, transparent);
-    color: color-mix(in oklab, var(--tone) 75%, var(--foreground));
-    font-size: 0.8125rem;
-    line-height: 1.25rem;
-    font-weight: 500;
-  }
-
-  form { display: grid; gap: 0.75rem; max-width: 56rem; margin: 0 auto; padding: 1.25rem; }
-  h2 { margin: 0.75rem 0 0; font-size: 1rem; }
-  .list { border: 1px solid color-mix(in oklab, var(--border) 70%, transparent); border-radius: var(--radius); }
-  .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 22rem); align-items: center; gap: 0.5rem 2rem; padding: 0.75rem 1.25rem; font-weight: 600; }
-  .row + .row { border-top: 1px solid color-mix(in oklab, var(--border) 50%, transparent); }
-  .row input, .row select { font-weight: 400; }
-  .source { display: grid; gap: 0.5rem; }
-  footer { display: flex; justify-content: flex-end; gap: 0.5rem; }
-  footer button { min-height: 2.25rem; padding: 0 1rem; }
-  .sync { display: flex; align-items: center; gap: 0.5rem; padding: 0 0.75rem; margin-left: 0.25rem; }
-  .spin { animation: spin 1s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .primary {
-    border-color: color-mix(in oklab, var(--primary) 45%, transparent);
-    background: color-mix(in oklab, var(--primary) 20%, transparent);
-    color: var(--foreground);
-  }
-
-  @media (max-width: 44rem) {
-    .search { width: 100%; }
-    .row { grid-template-columns: minmax(0, 1fr); }
-    tr > :nth-child(n + 3) { display: none; }
-    tr > :nth-child(2) { border-radius: 0 var(--radius) var(--radius) 0; }
-    th, td { white-space: normal; overflow-wrap: anywhere; }
-    .badge { white-space: nowrap; }
-  }
-</style>
+        <h2 class="mt-3 text-base font-semibold">Environments</h2>
+        <div class={list}>
+          {#each form.environments as item (item.id)}
+            {const options = $derived(sources(item.networks))}
+            <div>
+              <Label for="source-{item.id}" weight="semibold">{item.name}</Label>
+              <div class="flex flex-col gap-2">
+                <Select.Root type="single" bind:value={item.source}>
+                  <Select.Trigger id="source-{item.id}" class="w-full" aria-label="Sync {item.name}">
+                    <span>{options.find(({ value }) => value === item.source)?.label}</span>
+                  </Select.Trigger>
+                  <Select.Content>
+                    {#each options as option (option.value)}<Select.Item value={option.value} label={option.label} />{/each}
+                  </Select.Content>
+                </Select.Root>
+                {#if item.source === "fixed"}
+                  <Input aria-label="Fixed IP for {item.name}" required placeholder="192.168.1.10" bind:value={item.addresses} />
+                {/if}
+              </div>
+            </div>
+          {/each}
+        </div>
+        <footer class="flex justify-end gap-2">
+          <ArcaneButton action="cancel" onclick={() => { form = undefined; errors = []; }} />
+          <ArcaneButton action="save" type="submit" loading={busy} />
+        </footer>
+      </form>
+    {:else if status}
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+        <InputGroup.Root class="md:w-64">
+          <InputGroup.Addon><SearchIcon /></InputGroup.Addon>
+          <InputGroup.Input type="search" aria-label="Search" placeholder="Search…" bind:value={search} oninput={() => (page = 0)} />
+        </InputGroup.Root>
+        <div class="flex flex-wrap gap-1">
+          {#each counts as { state, count } (state)}
+            <ArcaneButton
+              action="base"
+              size="sm"
+              tone={selected === state ? "outline-primary" : "ghost"}
+              aria-pressed={selected === state}
+              onclick={() => { selected = selected === state ? undefined : state; page = 0; }}
+            >
+              <span class={["size-2 rounded-full", states[state].dot]}></span>
+              <strong class="font-semibold tabular-nums">{count}</strong>
+              <span class="text-xs text-muted-foreground">{states[state].label}</span>
+            </ArcaneButton>
+          {/each}
+        </div>
+        <nav class="ml-auto flex items-center gap-1 text-muted-foreground" aria-label="Pagination">
+          {#if matches.length}
+            <span class="px-1 whitespace-nowrap tabular-nums">{current * pageSize + 1}–{current * pageSize + rows.length} of {matches.length}</span>
+          {/if}
+          {#if matches.length > pageSize}
+            <ArcaneButton action="base" tone="ghost" size="icon" icon={ArrowLeftIcon} aria-label="Previous page" disabled={!current} onclick={() => (page = current - 1)} />
+            <ArcaneButton action="base" tone="ghost" size="icon" icon={ArrowRightIcon} aria-label="Next page" disabled={(current + 1) * pageSize >= matches.length} onclick={() => (page = current + 1)} />
+          {/if}
+          <ArcaneButton action="sync" tone="outline-primary" customLabel="Sync now" loading={busy} onclick={sync} />
+          <ArcaneButton action="base" size="icon" icon={SettingsIcon} aria-label="Settings" onclick={async () => (form = await readSettings())} />
+        </nav>
+      </div>
+      <div class="overflow-x-auto px-2 pb-2">
+        <Table.Root>
+          <Table.Header>
+            <Table.Row>
+              <Table.Head>Name</Table.Head>
+              <Table.Head class="max-md:rounded-r-lg">Status</Table.Head>
+              {#if environments.length > 1}<Table.Head class="max-md:hidden">Environment</Table.Head>{/if}
+              <Table.Head class="max-md:hidden">IP address</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
+            {#each rows as item (`${item.environment.id}/${item.container}/${item.name}`)}
+              <Table.Row variant="static">
+                <Table.Cell class="font-medium max-md:whitespace-normal max-md:wrap-anywhere" title={item.container}>
+                  {item.label}<span class="font-normal text-muted-foreground">{item.zone}</span>
+                </Table.Cell>
+                <Table.Cell>
+                  {#if item.detail}
+                    <ArcaneTooltip.Root>
+                      <ArcaneTooltip.Trigger>{@render badge(item.state)}</ArcaneTooltip.Trigger>
+                      <ArcaneTooltip.Content>{item.detail}</ArcaneTooltip.Content>
+                    </ArcaneTooltip.Root>
+                  {:else}
+                    {@render badge(item.state)}
+                  {/if}
+                </Table.Cell>
+                {#if environments.length > 1}<Table.Cell class="text-muted-foreground max-md:hidden">{item.environment.name}</Table.Cell>{/if}
+                <Table.Cell class="font-mono max-md:hidden">{item.addresses.join(", ") || "—"}</Table.Cell>
+              </Table.Row>
+            {:else}
+              <Table.Row variant="static">
+                <Table.Cell colspan={4} class="h-32 text-center text-muted-foreground">No records</Table.Cell>
+              </Table.Row>
+            {/each}
+          </Table.Body>
+        </Table.Root>
+      </div>
+    {/if}
+  </main>
+</Tooltip.Provider>

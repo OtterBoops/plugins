@@ -13,13 +13,22 @@
 </script>
 
 <script lang="ts">
+  import * as Alert from "@getarcaneapp/ui/alert";
+  import { ArcaneButton } from "@getarcaneapp/ui/arcane-button";
+  import { Badge } from "@getarcaneapp/ui/badge";
+  import * as Empty from "@getarcaneapp/ui/empty";
+  import { Input } from "@getarcaneapp/ui/input";
+  import * as Table from "@getarcaneapp/ui/table";
+  import * as Tooltip from "@getarcaneapp/ui/tooltip";
   import { onMount } from "svelte";
+
+  import "../app.css";
 
   let compact = $state(true);
   const categories = [
-    { key: "native", name: "Current platform", color: "var(--primary)" },
-    { key: "other", name: "Other platforms", color: "var(--info)" },
-    { key: "assets", name: "Assets & metadata", color: "var(--success)" },
+    { key: "native", name: "Current platform", color: "bg-primary" },
+    { key: "other", name: "Other platforms", color: "bg-info" },
+    { key: "assets", name: "Assets & metadata", color: "bg-success" },
   ] as const;
 
   let scans = $state<Scans>();
@@ -70,7 +79,7 @@
     try {
       scans = await arcane.call("scan");
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = (cause as Error)?.message || String(cause);
     } finally {
       loading = false;
     }
@@ -82,138 +91,111 @@
   });
 </script>
 
-<header>
-  <div class="summary" aria-live="polite">
-    {#if scans}
-      <strong>{format(total)}</strong>
-      <span>{packages.length} {packages.length === 1 ? "plugin" : "plugins"}</span>
-      <span>{agents.length} {agents.length === 1 ? "agent" : "agents"}</span>
-    {:else}
-      <span>{loading ? "Scanning plugin files…" : "Plugin files"}</span>
+<Tooltip.Provider>
+  <main class={["flex flex-col gap-5", !compact && "p-5"]}>
+    <header class="flex items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-muted-foreground" aria-live="polite">
+        {#if scans}
+          <strong class="text-2xl font-semibold text-card-foreground tabular-nums">{format(total)}</strong>
+          <span>{packages.length} {packages.length === 1 ? "plugin" : "plugins"}</span>
+          <span>{agents.length} {agents.length === 1 ? "agent" : "agents"}</span>
+        {:else}
+          <span>{loading ? "Scanning plugin files…" : "Plugin files"}</span>
+        {/if}
+      </div>
+      <ArcaneButton action="refresh" size="sm" customLabel="Rescan" loadingLabel="Scanning…" {loading} onclick={refresh} />
+    </header>
+
+    {#if error}
+      <Alert.Root variant="destructive-subtle" size="sm">
+        <Alert.Description class="wrap-anywhere">Could not scan plugin files. {error}</Alert.Description>
+      </Alert.Root>
     {/if}
-  </div>
-  <button onclick={refresh} disabled={loading}>
-    <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M21 10a9 9 0 1 0-2.5 8.2M21 4v6h-6"/>
-    </svg>
-    {loading ? "Scanning…" : "Rescan"}
-  </button>
-</header>
-
-{#if error}
-  <p role="alert">Could not scan plugin files. {error}</p>
-{/if}
-{#each scans?.failedEnvironments ?? [] as failure (failure.environment.id)}
-  <p role="alert">{failure.environment.name}: {failure.message}</p>
-{/each}
-{#if scans && packages.length}
-  <div class="meter" aria-hidden="true">
-    {#each breakdown as part (part.key)}
-      {#if part.bytes}
-        <span style:background={part.color} style:flex-grow={part.bytes}></span>
-      {/if}
+    {#each scans?.failedEnvironments ?? [] as failure (failure.environment.id)}
+      <Alert.Root variant="destructive-subtle" size="sm">
+        <Alert.Description class="wrap-anywhere">{failure.environment.name}: {failure.message}</Alert.Description>
+      </Alert.Root>
     {/each}
-  </div>
-  <dl>
-    {#each breakdown as part (part.key)}
-      <div>
-        <dt><span style:background={part.color}></span>{part.name}</dt>
-        <dd>{format(part.bytes)}</dd>
-      </div>
-    {/each}
-  </dl>
 
-  <section>
-    <h2>Agents</h2>
-    <table>
-      <thead><tr><th>Agent</th><th>Platform</th><th>Plugins</th><th>Total</th></tr></thead>
-      <tbody>
-        {#each agents as agent (agent.id)}
-          <tr>
-            <th scope="row">{agent.name}</th>
-            <td><code>{agent.target}</code></td>
-            <td>{agent.count}</td>
-            <td>{format(agent.bytes)}</td>
-          </tr>
+    {#if scans && packages.length}
+      <div class="flex h-2 gap-0.5" aria-hidden="true">
+        {#each breakdown as part (part.key)}
+          {#if part.bytes}
+            <span class={["min-w-1 rounded-full", part.color]} style:flex-grow={part.bytes}></span>
+          {/if}
         {/each}
-      </tbody>
-    </table>
-  </section>
-
-  {#if !compact}
-    <section>
-      <div class="toolbar">
-        <h2>Installed plugins</h2>
-        <input type="search" aria-label="Filter plugins" placeholder="Filter plugins…" bind:value={filter} />
       </div>
-      <table>
-        <thead>
-          <tr><th>Plugin</th>{#each categories as part (part.key)}<th>{part.name}</th>{/each}<th>Total</th></tr>
-        </thead>
-        <tbody>
-          {#each rows as item (item.id)}
-            <tr>
-              <th scope="row">{item.id}</th>
-              {#each categories as part (part.key)}<td>{format(item[part.key])}</td>{/each}
-              <td>{format(size(item))}</td>
-            </tr>
-          {:else}
-            <tr><td colspan="5">No matching plugins</td></tr>
-          {/each}
-        </tbody>
-      </table>
-    </section>
-  {/if}
-{:else if scans}
-  <p>No plugin files found.</p>
-{/if}
+      <dl class="grid gap-2 md:grid-cols-3 md:gap-4">
+        {#each breakdown as part (part.key)}
+          <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 md:justify-start">
+            <dt class="flex items-center gap-2 text-muted-foreground">
+              <span class={["size-2 rounded-full", part.color]}></span>{part.name}
+            </dt>
+            <dd class="font-medium tabular-nums">{format(part.bytes)}</dd>
+          </div>
+        {/each}
+      </dl>
 
-<style>
-  header, .summary, button, .toolbar, dt, dl > div {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-  header, .toolbar, dl > div { justify-content: space-between; }
-  .summary, .toolbar { flex-wrap: wrap; gap: 0.375rem 0.75rem; }
-  .summary, dt, thead, td { color: var(--muted-foreground); }
-  strong, dd, td { font-variant-numeric: tabular-nums; }
-  strong { font-size: 1.5rem; line-height: 2rem; font-weight: 600; color: var(--card-foreground); }
-  code {
-    padding: 0.125rem 0.375rem;
-    border-radius: calc(var(--radius) - 6px);
-    background: var(--muted);
-    font-size: 0.75rem;
-  }
-  button {
-    padding: 0.375rem 0.625rem;
-    min-height: 2rem;
-    border-radius: calc(var(--radius) - 6px);
-    border-color: color-mix(in srgb, var(--primary) 35%, transparent);
-    color: var(--foreground);
-    background: color-mix(in srgb, var(--primary) 12%, transparent);
-  }
-  button:hover:enabled { background: color-mix(in srgb, var(--primary) 20%, transparent); }
-  p[role="alert"] { color: var(--destructive); overflow-wrap: anywhere; }
-  .meter { display: flex; gap: 2px; height: 0.5rem; margin: 1rem 0; }
-  .meter span { min-width: 4px; border-radius: 1rem; }
-  dl { display: grid; gap: 0.5rem; margin: 0; }
-  dt span { width: 0.5rem; height: 0.5rem; border-radius: 50%; }
-  dd, th, td:last-child { font-weight: 500; margin: 0; }
-  td:last-child { color: var(--card-foreground); }
-  @media (min-width: 42rem) {
-    dl { grid-template-columns: repeat(3, 1fr); gap: 1rem; }
-    dl > div { justify-content: start; flex-wrap: wrap; gap: 0.125rem 0.75rem; }
-  }
-  section { margin-top: 1.25rem; border-top: 1px solid var(--border); padding-top: 1.25rem; }
-  h2 { margin: 0; font-size: 1rem; }
-  input { width: min(100%, 16rem); }
-  table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; }
-  td, th { padding: 0.75rem 0; text-align: right; }
-  thead tr, tbody tr:not(:last-child) { border-bottom: 1px solid var(--border); }
-  td, th + th { padding-left: 1rem; white-space: nowrap; }
-  th:first-child, [colspan] { text-align: left; overflow-wrap: anywhere; }
-  @media (max-width: 44rem) {
-    tr > :not(:first-child, :last-child) { display: none; }
-  }
-</style>
+      <section class="flex flex-col gap-3">
+        <h2 class="text-base font-semibold">Agents</h2>
+        <Table.Root>
+          <Table.Header>
+            <Table.Row>
+              <Table.Head>Agent</Table.Head>
+              <Table.Head class="max-md:hidden">Platform</Table.Head>
+              <Table.Head class="text-right max-md:hidden">Plugins</Table.Head>
+              <Table.Head class="text-right">Total</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
+            {#each agents as agent (agent.id)}
+              <Table.Row variant="static">
+                <Table.Cell class="font-medium whitespace-normal wrap-anywhere">{agent.name}</Table.Cell>
+                <Table.Cell class="max-md:hidden"><Badge variant="gray" size="sm" class="font-mono">{agent.target}</Badge></Table.Cell>
+                <Table.Cell class="text-right text-muted-foreground max-md:hidden">{agent.count}</Table.Cell>
+                <Table.Cell class="text-right font-medium">{format(agent.bytes)}</Table.Cell>
+              </Table.Row>
+            {/each}
+          </Table.Body>
+        </Table.Root>
+      </section>
+
+      {#if !compact}
+        <section class="flex flex-col gap-3">
+          <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+            <h2 class="text-base font-semibold">Installed plugins</h2>
+            <Input type="search" class="w-64 max-w-full" aria-label="Filter plugins" placeholder="Filter plugins…" bind:value={filter} />
+          </div>
+          <Table.Root>
+            <Table.Header>
+              <Table.Row>
+                <Table.Head>Plugin</Table.Head>
+                {#each categories as part (part.key)}<Table.Head class="text-right max-md:hidden">{part.name}</Table.Head>{/each}
+                <Table.Head class="text-right">Total</Table.Head>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
+              {#each rows as item (item.id)}
+                <Table.Row variant="static">
+                  <Table.Cell class="font-medium whitespace-normal wrap-anywhere">{item.id}</Table.Cell>
+                  {#each categories as part (part.key)}
+                    <Table.Cell class="text-right text-muted-foreground max-md:hidden">{format(item[part.key])}</Table.Cell>
+                  {/each}
+                  <Table.Cell class="text-right font-medium">{format(size(item))}</Table.Cell>
+                </Table.Row>
+              {:else}
+                <Table.Row variant="static">
+                  <Table.Cell colspan={5} class="h-24 text-center text-muted-foreground">No matching plugins</Table.Cell>
+                </Table.Row>
+              {/each}
+            </Table.Body>
+          </Table.Root>
+        </section>
+      {/if}
+    {:else if scans}
+      <Empty.Root>
+        <Empty.Description>No plugin files found.</Empty.Description>
+      </Empty.Root>
+    {/if}
+  </main>
+</Tooltip.Provider>
