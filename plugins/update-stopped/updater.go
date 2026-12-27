@@ -2,21 +2,17 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"maps"
+	"net/netip"
 	"slices"
 	"sort"
 	"strings"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/mount"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/client"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 )
 
 const (
@@ -28,14 +24,14 @@ const (
 
 // dockerAPI is the minimal Docker Engine surface used by Updater (keeps tests simple).
 type dockerAPI interface {
-	ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error)
-	ContainerInspect(ctx context.Context, containerID string) (container.InspectResponse, error)
-	ContainerRename(ctx context.Context, containerID, newContainerName string) error
-	ContainerCreate(ctx context.Context, config *container.Config, hostConfig *container.HostConfig, networkingConfig *network.NetworkingConfig, platform *ocispec.Platform, containerName string) (container.CreateResponse, error)
-	ContainerRemove(ctx context.Context, containerID string, options container.RemoveOptions) error
-	NetworkConnect(ctx context.Context, networkID, containerID string, config *network.EndpointSettings) error
-	ImagePull(ctx context.Context, refStr string, options image.PullOptions) (io.ReadCloser, error)
-	ImageInspect(ctx context.Context, imageID string, inspectOpts ...client.ImageInspectOption) (image.InspectResponse, error)
+	ContainerList(ctx context.Context, options client.ContainerListOptions) (client.ContainerListResult, error)
+	ContainerInspect(ctx context.Context, containerID string, options client.ContainerInspectOptions) (client.ContainerInspectResult, error)
+	ContainerRename(ctx context.Context, containerID string, options client.ContainerRenameOptions) (client.ContainerRenameResult, error)
+	ContainerCreate(ctx context.Context, options client.ContainerCreateOptions) (client.ContainerCreateResult, error)
+	ContainerRemove(ctx context.Context, containerID string, options client.ContainerRemoveOptions) (client.ContainerRemoveResult, error)
+	NetworkConnect(ctx context.Context, networkID string, options client.NetworkConnectOptions) (client.NetworkConnectResult, error)
+	ImagePull(ctx context.Context, refStr string, options client.ImagePullOptions) (client.ImagePullResponse, error)
+	ImageInspect(ctx context.Context, imageID string, inspectOpts ...client.ImageInspectOption) (client.ImageInspectResult, error)
 	Close() error
 }
 
@@ -60,7 +56,7 @@ type Updater struct {
 }
 
 func NewDockerUpdater() (*Updater, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("connect docker socket: %w", err)
 	}
@@ -75,7 +71,7 @@ type candidate struct {
 	id      string
 	name    string
 	inspect container.InspectResponse
-	netDep  string // parent container ID if NetworkMode is "container:<id>"
+	netDep  string // parent container ID or name if NetworkMode is "container:<ref>"
 }
 
 type StoppedContainer struct {
@@ -90,20 +86,20 @@ type StoppedContainer struct {
 
 // ListStopped returns all stopped (created/exited) containers for the status UI without pulling images.
 func (u *Updater) ListStopped(ctx context.Context, exclude map[string]bool) ([]StoppedContainer, error) {
-	list, err := u.cli.ContainerList(ctx, container.ListOptions{All: true})
+	list, err := u.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
 	var out []StoppedContainer
-	for _, c := range list {
+	for _, c := range list.Items {
 		name := cleanName(c.Names)
-		if (c.State != "exited" && c.State != "created") || strings.HasSuffix(name, backupSuffix) {
+		if (c.State != container.StateExited && c.State != container.StateCreated) || strings.HasSuffix(name, backupSuffix) {
 			continue
 		}
 		imgRef := c.Image
 		if isRawImageID(imgRef) {
-			if info, err := u.cli.ContainerInspect(ctx, c.ID); err == nil && info.Config != nil && info.Config.Image != "" {
-				imgRef = info.Config.Image
+			if info, err := u.cli.ContainerInspect(ctx, c.ID, client.ContainerInspectOptions{}); err == nil && info.Container.Config != nil && info.Container.Config.Image != "" {
+				imgRef = info.Container.Config.Image
 			}
 		}
 		proj := c.Labels[labelComposeProj]
@@ -114,7 +110,7 @@ func (u *Updater) ListStopped(ctx context.Context, exclude map[string]bool) ([]S
 			Project:     proj,
 			Image:       imgRef,
 			ImageID:     c.ImageID,
-			State:       c.State,
+			State:       string(c.State),
 			Excluded:    excluded,
 			LabelOptOut: labelOff,
 		})
@@ -127,26 +123,27 @@ func (u *Updater) ListStopped(ctx context.Context, exclude map[string]bool) ([]S
 func (u *Updater) UpdateStopped(ctx context.Context, opts Options) (Result, error) {
 	var res Result
 
-	list, err := u.cli.ContainerList(ctx, container.ListOptions{All: true})
+	list, err := u.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return res, fmt.Errorf("list containers: %w", err)
 	}
 
 	var items []candidate
-	for _, c := range list {
+	for _, c := range list.Items {
 		name := cleanName(c.Names)
-		if c.State != "exited" && c.State != "created" {
+		if c.State != container.StateExited && c.State != container.StateCreated {
 			continue
 		}
 		if shouldSkip(name, c.Labels, opts.Exclude) {
 			res.Skipped = append(res.Skipped, name)
 			continue
 		}
-		info, err := u.cli.ContainerInspect(ctx, c.ID)
+		insp, err := u.cli.ContainerInspect(ctx, c.ID, client.ContainerInspectOptions{})
 		if err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: inspect: %v", name, err))
 			continue
 		}
+		info := insp.Container
 		if info.Config == nil || info.Config.Image == "" {
 			res.Skipped = append(res.Skipped, name)
 			continue
@@ -160,7 +157,7 @@ func (u *Updater) UpdateStopped(ctx context.Context, opts Options) (Result, erro
 	}
 
 	ordered := orderByNetworkDep(items)
-	// Map old container ID -> new container ID so network_mode: container:<id> children follow recreated parents.
+	// Map old container ID/name -> new container ID so network_mode: container:<ref> children follow recreated parents.
 	replaced := make(map[string]string)
 
 	for i, item := range ordered {
@@ -184,11 +181,12 @@ func (u *Updater) UpdateStopped(ctx context.Context, opts Options) (Result, erro
 		}
 
 		// Re-check live state after the slow pull so we never clobber a container Sablier just woke up.
-		fresh, err := u.cli.ContainerInspect(ctx, item.id)
+		freshRes, err := u.cli.ContainerInspect(ctx, item.id, client.ContainerInspectOptions{})
 		if err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: re-inspect: %v", item.name, err))
 			continue
 		}
+		fresh := freshRes.Container
 		if fresh.State != nil && fresh.State.Running {
 			res.Skipped = append(res.Skipped, item.name+" (woke during pull)")
 			continue
@@ -217,14 +215,14 @@ func (u *Updater) pullImage(ctx context.Context, ref string) (string, error) {
 	if strings.HasSuffix(ref, ":local") || strings.Contains(ref, "@sha256:") || isRawImageID(ref) {
 		return "", nil
 	}
-	rc, err := u.cli.ImagePull(ctx, ref, image.PullOptions{})
+	rc, err := u.cli.ImagePull(ctx, ref, client.ImagePullOptions{})
 	if err != nil {
 		return "", err
 	}
-	streamErr := drainPullStream(rc)
+	waitErr := rc.Wait(ctx)
 	closeErr := rc.Close()
-	if streamErr != nil {
-		return "", streamErr
+	if waitErr != nil {
+		return "", waitErr
 	}
 	if closeErr != nil {
 		return "", closeErr
@@ -234,31 +232,6 @@ func (u *Updater) pullImage(ctx context.Context, ref string) (string, error) {
 		return "", err
 	}
 	return info.ID, nil
-}
-
-func drainPullStream(r io.Reader) error {
-	dec := json.NewDecoder(r)
-	for {
-		var msg struct {
-			Error       string `json:"error"`
-			ErrorDetail struct {
-				Message string `json:"message"`
-			} `json:"errorDetail"`
-		}
-		err := dec.Decode(&msg)
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("read pull stream: %w", err)
-		}
-		if msg.Error != "" {
-			return fmt.Errorf("pull stream: %s", msg.Error)
-		}
-		if msg.ErrorDetail.Message != "" {
-			return fmt.Errorf("pull stream: %s", msg.ErrorDetail.Message)
-		}
-	}
 }
 
 func (u *Updater) recreateStopped(ctx context.Context, name string, old container.InspectResponse, newImageID, newNetParentID string) (string, error) {
@@ -317,26 +290,34 @@ func (u *Updater) recreateStopped(ctx context.Context, name string, old containe
 	}
 
 	backupName := name + backupSuffix
-	if err := u.cli.ContainerRename(ctx, old.ID, backupName); err != nil {
+	if _, err := u.cli.ContainerRename(ctx, old.ID, client.ContainerRenameOptions{NewName: backupName}); err != nil {
 		return "", fmt.Errorf("rename old container: %w", err)
 	}
 
-	created, err := u.cli.ContainerCreate(ctx, &cfg, hostCfg, createNetCfg, nil, name)
+	created, err := u.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config:           &cfg,
+		HostConfig:       hostCfg,
+		NetworkingConfig: createNetCfg,
+		Name:             name,
+	})
 	if err != nil {
 		// Roll back the rename so the original stopped container stays intact.
-		_ = u.cli.ContainerRename(ctx, old.ID, name)
+		_, _ = u.cli.ContainerRename(ctx, old.ID, client.ContainerRenameOptions{NewName: name})
 		return "", fmt.Errorf("create container: %w", err)
 	}
 
 	for _, netName := range extraNets {
-		if err := u.cli.NetworkConnect(ctx, netName, created.ID, endpoints[netName]); err != nil {
-			_ = u.cli.ContainerRemove(ctx, created.ID, container.RemoveOptions{Force: true})
-			_ = u.cli.ContainerRename(ctx, old.ID, name)
+		if _, err := u.cli.NetworkConnect(ctx, netName, client.NetworkConnectOptions{
+			Container:      created.ID,
+			EndpointConfig: endpoints[netName],
+		}); err != nil {
+			_, _ = u.cli.ContainerRemove(ctx, created.ID, client.ContainerRemoveOptions{Force: true})
+			_, _ = u.cli.ContainerRename(ctx, old.ID, client.ContainerRenameOptions{NewName: name})
 			return "", fmt.Errorf("connect network %s: %w", netName, err)
 		}
 	}
 
-	if err := u.cli.ContainerRemove(ctx, old.ID, container.RemoveOptions{}); err != nil {
+	if _, err := u.cli.ContainerRemove(ctx, old.ID, client.ContainerRemoveOptions{}); err != nil {
 		return created.ID, fmt.Errorf("created %s but failed to remove backup %s: %w", created.ID, backupName, err)
 	}
 	return created.ID, nil
@@ -379,26 +360,26 @@ func buildEndpointSettings(ns *container.NetworkSettings, shortID string) map[st
 		if ep == nil {
 			continue
 		}
-		clone := *ep
+		clone := ep.Copy()
 		// Clear runtime-assigned fields so Docker assigns cleanly on next start.
 		clone.EndpointID = ""
-		clone.Gateway = ""
-		clone.IPAddress = ""
+		clone.Gateway = netip.Addr{}
+		clone.IPAddress = netip.Addr{}
 		clone.IPPrefixLen = 0
-		clone.IPv6Gateway = ""
-		clone.GlobalIPv6Address = ""
+		clone.IPv6Gateway = netip.Addr{}
+		clone.GlobalIPv6Address = netip.Addr{}
 		clone.GlobalIPv6PrefixLen = 0
-		clone.MacAddress = ""
-		if len(ep.Aliases) > 0 {
-			aliases := make([]string, 0, len(ep.Aliases))
-			for _, a := range ep.Aliases {
+		clone.MacAddress = nil
+		if len(clone.Aliases) > 0 {
+			aliases := make([]string, 0, len(clone.Aliases))
+			for _, a := range clone.Aliases {
 				if a != shortID {
 					aliases = append(aliases, a)
 				}
 			}
 			clone.Aliases = aliases
 		}
-		endpoints[netName] = &clone
+		endpoints[netName] = clone
 	}
 	return endpoints
 }
