@@ -17,8 +17,6 @@ import (
 	"github.com/miekg/dns"
 )
 
-const recordTTL = 60
-
 type (
 	server struct {
 		conn   net.Conn
@@ -33,6 +31,8 @@ type (
 		Detail string
 	}
 )
+
+const recordTTL = 60
 
 var errNotAuth = errors.New("got NOTAUTH from the server, check the zone and the key")
 

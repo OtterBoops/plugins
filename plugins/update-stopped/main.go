@@ -11,23 +11,25 @@ import (
 	"getarcane.dev/types/v3/plugin"
 )
 
+type (
+	settings struct {
+		Exclude string `json:"exclude"`
+		DryRun  bool   `json:"dryRun"`
+	}
+
+	runRecord struct {
+		At      string   `json:"at"`
+		Summary string   `json:"summary"`
+		Updated []string `json:"updated"`
+		Skipped []string `json:"skipped"`
+		Errors  []string `json:"errors"`
+	}
+)
+
 const (
 	pluginID    = "update-stopped"
 	runCooldown = 60 * time.Second
 )
-
-type settings struct {
-	Exclude string `json:"exclude"`
-	DryRun  bool   `json:"dryRun"`
-}
-
-type runRecord struct {
-	At      string   `json:"at"`
-	Summary string   `json:"summary"`
-	Updated []string `json:"updated"`
-	Skipped []string `json:"skipped"`
-	Errors  []string `json:"errors"`
-}
 
 var (
 	runMu      sync.Mutex
@@ -39,7 +41,7 @@ func main() {
 	plugin.Register(plugin.Plugin{
 		ID:      pluginID,
 		Name:    "Update stopped",
-		Version: "1.0.1",
+		Version: "1.0.2",
 		Author:  "OtterBoops",
 		Description: "Update stopped containers (created or exited) without starting them whenever Arcane runs its updater.\n\n" +
 			"Allow background access (`image-updates:apply`) so hooks fire on both scheduled auto-updates and manual updater runs.\n\n" +

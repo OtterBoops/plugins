@@ -3,8 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "check:versions": "vpx scripts/check-versions.ts",
     "generate": "vp run -r build && vpx scripts/build-registry.ts",
-    "type-check": "tsrs --noEmit"
+    "lint": "vp lint --deny-warnings .",
+    "type-check": "tsrs --noEmit && vp run -r check"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

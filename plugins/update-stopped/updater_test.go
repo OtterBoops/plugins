@@ -8,18 +8,33 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/image"
+	mobyContainer "github.com/moby/moby/api/types/container"
+	mobyImage "github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/api/types/jsonstream"
-	"github.com/moby/moby/api/types/mount"
-	"github.com/moby/moby/api/types/network"
-	"github.com/moby/moby/client"
+	mobyMount "github.com/moby/moby/api/types/mount"
+	mobyNetwork "github.com/moby/moby/api/types/network"
+	mobyClient "github.com/moby/moby/client"
 )
 
-type fakePullResponse struct {
-	io.ReadCloser
-	waitErr error
-}
+type (
+	fakePullResponse struct {
+		io.ReadCloser
+		waitErr error
+	}
+
+	fakeDocker struct {
+		list       []mobyContainer.Summary
+		inspects   map[string]mobyContainer.InspectResponse
+		pulledIDs  map[string]string
+		pullErrs   map[string]error
+		wakeOnPull map[string]bool
+		createErr  error
+		renames    [][2]string
+		created    []mobyClient.ContainerCreateOptions
+		connected  [][2]string
+		removed    []string
+	}
+)
 
 func (f fakePullResponse) JSONMessages(context.Context) iter.Seq2[jsonstream.Message, error] {
 	return func(func(jsonstream.Message, error) bool) {}
@@ -27,56 +42,43 @@ func (f fakePullResponse) JSONMessages(context.Context) iter.Seq2[jsonstream.Mes
 
 func (f fakePullResponse) Wait(context.Context) error { return f.waitErr }
 
-type fakeDocker struct {
-	list       []container.Summary
-	inspects   map[string]container.InspectResponse
-	pulledIDs  map[string]string
-	pullErrs   map[string]error
-	wakeOnPull map[string]bool
-	createErr  error
-	renames    [][2]string
-	created    []client.ContainerCreateOptions
-	connected  [][2]string
-	removed    []string
+func (f *fakeDocker) ContainerList(context.Context, mobyClient.ContainerListOptions) (mobyClient.ContainerListResult, error) {
+	return mobyClient.ContainerListResult{Items: f.list}, nil
 }
 
-func (f *fakeDocker) ContainerList(context.Context, client.ContainerListOptions) (client.ContainerListResult, error) {
-	return client.ContainerListResult{Items: f.list}, nil
+func (f *fakeDocker) ContainerInspect(_ context.Context, id string, _ mobyClient.ContainerInspectOptions) (mobyClient.ContainerInspectResult, error) {
+	return mobyClient.ContainerInspectResult{Container: f.inspects[id]}, nil
 }
 
-func (f *fakeDocker) ContainerInspect(_ context.Context, id string, _ client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
-	return client.ContainerInspectResult{Container: f.inspects[id]}, nil
-}
-
-func (f *fakeDocker) ContainerRename(_ context.Context, id string, opts client.ContainerRenameOptions) (client.ContainerRenameResult, error) {
+func (f *fakeDocker) ContainerRename(_ context.Context, id string, opts mobyClient.ContainerRenameOptions) (mobyClient.ContainerRenameResult, error) {
 	f.renames = append(f.renames, [2]string{id, opts.NewName})
-	return client.ContainerRenameResult{}, nil
+	return mobyClient.ContainerRenameResult{}, nil
 }
 
-func (f *fakeDocker) ContainerCreate(_ context.Context, opts client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+func (f *fakeDocker) ContainerCreate(_ context.Context, opts mobyClient.ContainerCreateOptions) (mobyClient.ContainerCreateResult, error) {
 	if f.createErr != nil {
-		return client.ContainerCreateResult{}, f.createErr
+		return mobyClient.ContainerCreateResult{}, f.createErr
 	}
 	f.created = append(f.created, opts)
-	return client.ContainerCreateResult{ID: "new-" + opts.Name}, nil
+	return mobyClient.ContainerCreateResult{ID: "new-" + opts.Name}, nil
 }
 
-func (f *fakeDocker) ContainerRemove(_ context.Context, id string, _ client.ContainerRemoveOptions) (client.ContainerRemoveResult, error) {
+func (f *fakeDocker) ContainerRemove(_ context.Context, id string, _ mobyClient.ContainerRemoveOptions) (mobyClient.ContainerRemoveResult, error) {
 	f.removed = append(f.removed, id)
-	return client.ContainerRemoveResult{}, nil
+	return mobyClient.ContainerRemoveResult{}, nil
 }
 
-func (f *fakeDocker) NetworkConnect(_ context.Context, netID string, opts client.NetworkConnectOptions) (client.NetworkConnectResult, error) {
+func (f *fakeDocker) NetworkConnect(_ context.Context, netID string, opts mobyClient.NetworkConnectOptions) (mobyClient.NetworkConnectResult, error) {
 	f.connected = append(f.connected, [2]string{netID, opts.Container})
-	return client.NetworkConnectResult{}, nil
+	return mobyClient.NetworkConnectResult{}, nil
 }
 
-func (f *fakeDocker) ImagePull(_ context.Context, ref string, _ client.ImagePullOptions) (client.ImagePullResponse, error) {
+func (f *fakeDocker) ImagePull(_ context.Context, ref string, _ mobyClient.ImagePullOptions) (mobyClient.ImagePullResponse, error) {
 	for id, wake := range f.wakeOnPull {
 		if wake {
 			info := f.inspects[id]
 			if info.Config != nil && info.Config.Image == ref {
-				info.State = &container.State{Running: true}
+				info.State = &mobyContainer.State{Running: true}
 				f.inspects[id] = info
 			}
 		}
@@ -87,27 +89,27 @@ func (f *fakeDocker) ImagePull(_ context.Context, ref string, _ client.ImagePull
 	}, nil
 }
 
-func (f *fakeDocker) ImageInspect(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-	return client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: f.pulledIDs[ref]}}, nil
+func (f *fakeDocker) ImageInspect(_ context.Context, ref string, _ ...mobyClient.ImageInspectOption) (mobyClient.ImageInspectResult, error) {
+	return mobyClient.ImageInspectResult{InspectResponse: mobyImage.InspectResponse{ID: f.pulledIDs[ref]}}, nil
 }
 
 func (f *fakeDocker) Close() error { return nil }
 
 func TestUpdateStopped_RecreatesAndPreservesNetworkDeps(t *testing.T) {
 	fd := &fakeDocker{
-		list: []container.Summary{
-			{ID: "run1", Names: []string{"/running-app"}, State: container.StateRunning},
-			{ID: "child1", Names: []string{"/brave-browser"}, State: container.StateCreated, Labels: map[string]string{labelComposeProj: "brave"}},
-			{ID: "vpn1", Names: []string{"/brave-vpn"}, State: container.StateCreated, Labels: map[string]string{labelComposeProj: "brave"}},
-			{ID: "optout1", Names: []string{"/pinned-app"}, State: container.StateExited, Labels: map[string]string{labelArcaneUpdater: "false"}},
+		list: []mobyContainer.Summary{
+			{ID: "run1", Names: []string{"/running-app"}, State: mobyContainer.StateRunning},
+			{ID: "child1", Names: []string{"/brave-browser"}, State: mobyContainer.StateCreated, Labels: map[string]string{labelComposeProj: "brave"}},
+			{ID: "vpn1", Names: []string{"/brave-vpn"}, State: mobyContainer.StateCreated, Labels: map[string]string{labelComposeProj: "brave"}},
+			{ID: "optout1", Names: []string{"/pinned-app"}, State: mobyContainer.StateExited, Labels: map[string]string{labelArcaneUpdater: "false"}},
 		},
-		inspects: map[string]container.InspectResponse{
+		inspects: map[string]mobyContainer.InspectResponse{
 			"vpn1": {
 				ID:         "vpn1",
 				Image:      "sha256:old-vpn",
-				State:      &container.State{Running: false},
-				HostConfig: &container.HostConfig{},
-				Config: &container.Config{
+				State:      &mobyContainer.State{Running: false},
+				HostConfig: &mobyContainer.HostConfig{},
+				Config: &mobyContainer.Config{
 					Image:  "qmcgaw/gluetun:latest",
 					Labels: map[string]string{labelComposeProj: "brave", labelComposeImage: "sha256:old-vpn"},
 				},
@@ -115,9 +117,9 @@ func TestUpdateStopped_RecreatesAndPreservesNetworkDeps(t *testing.T) {
 			"child1": {
 				ID:         "child1",
 				Image:      "sha256:same-browser",
-				State:      &container.State{Running: false},
-				HostConfig: &container.HostConfig{NetworkMode: "container:vpn1"},
-				Config: &container.Config{
+				State:      &mobyContainer.State{Running: false},
+				HostConfig: &mobyContainer.HostConfig{NetworkMode: "container:vpn1"},
+				Config: &mobyContainer.Config{
 					Image:    "m1k1o/neko:brave",
 					Hostname: "child1-host",
 					Labels:   map[string]string{labelComposeProj: "brave"},
@@ -131,7 +133,7 @@ func TestUpdateStopped_RecreatesAndPreservesNetworkDeps(t *testing.T) {
 	}
 
 	u := &Updater{cli: fd}
-	res, err := u.UpdateStopped(context.Background(), Options{})
+	res, err := u.UpdateStopped(t.Context(), Options{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -157,15 +159,15 @@ func TestUpdateStopped_RecreatesAndPreservesNetworkDeps(t *testing.T) {
 
 func TestUpdateStopped_AbortsIfContainerWakesDuringPull(t *testing.T) {
 	fd := &fakeDocker{
-		list: []container.Summary{
-			{ID: "c1", Names: []string{"/actual-server"}, State: container.StateExited},
+		list: []mobyContainer.Summary{
+			{ID: "c1", Names: []string{"/actual-server"}, State: mobyContainer.StateExited},
 		},
-		inspects: map[string]container.InspectResponse{
+		inspects: map[string]mobyContainer.InspectResponse{
 			"c1": {
 				ID:     "c1",
 				Image:  "sha256:old",
-				State:  &container.State{Running: false},
-				Config: &container.Config{Image: "actualbudget/actual-server:latest"},
+				State:  &mobyContainer.State{Running: false},
+				Config: &mobyContainer.Config{Image: "actualbudget/actual-server:latest"},
 			},
 		},
 		pulledIDs:  map[string]string{"actualbudget/actual-server:latest": "sha256:new"},
@@ -173,7 +175,7 @@ func TestUpdateStopped_AbortsIfContainerWakesDuringPull(t *testing.T) {
 	}
 
 	u := &Updater{cli: fd}
-	res, err := u.UpdateStopped(context.Background(), Options{})
+	res, err := u.UpdateStopped(t.Context(), Options{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -187,15 +189,15 @@ func TestUpdateStopped_AbortsIfContainerWakesDuringPull(t *testing.T) {
 
 func TestUpdateStopped_RollsBackRenameOnCreateError(t *testing.T) {
 	fd := &fakeDocker{
-		list: []container.Summary{
-			{ID: "c1", Names: []string{"/homebox"}, State: container.StateExited},
+		list: []mobyContainer.Summary{
+			{ID: "c1", Names: []string{"/homebox"}, State: mobyContainer.StateExited},
 		},
-		inspects: map[string]container.InspectResponse{
+		inspects: map[string]mobyContainer.InspectResponse{
 			"c1": {
 				ID:     "c1",
 				Image:  "sha256:old",
-				State:  &container.State{Running: false},
-				Config: &container.Config{Image: "ghcr.io/sysadminsmedia/homebox:latest"},
+				State:  &mobyContainer.State{Running: false},
+				Config: &mobyContainer.Config{Image: "ghcr.io/sysadminsmedia/homebox:latest"},
 			},
 		},
 		pulledIDs: map[string]string{"ghcr.io/sysadminsmedia/homebox:latest": "sha256:new"},
@@ -203,7 +205,7 @@ func TestUpdateStopped_RollsBackRenameOnCreateError(t *testing.T) {
 	}
 
 	u := &Updater{cli: fd}
-	res, err := u.UpdateStopped(context.Background(), Options{})
+	res, err := u.UpdateStopped(t.Context(), Options{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -220,27 +222,27 @@ func TestUpdateStopped_RollsBackRenameOnCreateError(t *testing.T) {
 
 func TestUpdateStopped_PreservesAnonymousVolumesAndSkipsPinnedDigests(t *testing.T) {
 	fd := &fakeDocker{
-		list: []container.Summary{
-			{ID: "c1", Names: []string{"/anon-app"}, State: container.StateExited},
-			{ID: "c2", Names: []string{"/pinned-digest"}, State: container.StateExited},
+		list: []mobyContainer.Summary{
+			{ID: "c1", Names: []string{"/anon-app"}, State: mobyContainer.StateExited},
+			{ID: "c2", Names: []string{"/pinned-digest"}, State: mobyContainer.StateExited},
 		},
-		inspects: map[string]container.InspectResponse{
+		inspects: map[string]mobyContainer.InspectResponse{
 			"c1": {
 				ID:         "c1",
 				Image:      "sha256:old",
-				State:      &container.State{Running: false},
-				HostConfig: &container.HostConfig{Binds: []string{"named-vol:/data"}},
-				Mounts: []container.MountPoint{
-					{Type: mount.TypeVolume, Name: "named-vol", Destination: "/data", RW: true},
-					{Type: mount.TypeVolume, Name: "deadbeef1234", Destination: "/var/lib/app", RW: true},
+				State:      &mobyContainer.State{Running: false},
+				HostConfig: &mobyContainer.HostConfig{Binds: []string{"named-vol:/data"}},
+				Mounts: []mobyContainer.MountPoint{
+					{Type: mobyMount.TypeVolume, Name: "named-vol", Destination: "/data", RW: true},
+					{Type: mobyMount.TypeVolume, Name: "deadbeef1234", Destination: "/var/lib/app", RW: true},
 				},
-				Config: &container.Config{Image: "example/app:latest"},
+				Config: &mobyContainer.Config{Image: "example/app:latest"},
 			},
 			"c2": {
 				ID:     "c2",
 				Image:  "sha256:abc",
-				State:  &container.State{Running: false},
-				Config: &container.Config{Image: "example/app@sha256:11112222"},
+				State:  &mobyContainer.State{Running: false},
+				Config: &mobyContainer.Config{Image: "example/app@sha256:11112222"},
 			},
 		},
 		pulledIDs: map[string]string{
@@ -249,7 +251,7 @@ func TestUpdateStopped_PreservesAnonymousVolumesAndSkipsPinnedDigests(t *testing
 	}
 
 	u := &Updater{cli: fd}
-	res, err := u.UpdateStopped(context.Background(), Options{})
+	res, err := u.UpdateStopped(t.Context(), Options{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -266,22 +268,22 @@ func TestUpdateStopped_PullStreamErrorMultiNetAndStaleIDCleanup(t *testing.T) {
 	oldID := "abcdef1234567890abcdef1234567890"
 	shortID := oldID[:12]
 	fd := &fakeDocker{
-		list: []container.Summary{
-			{ID: oldID, Names: []string{"/multi-net"}, State: container.StateExited},
-			{ID: "badpull", Names: []string{"/rate-limited"}, State: container.StateExited},
+		list: []mobyContainer.Summary{
+			{ID: oldID, Names: []string{"/multi-net"}, State: mobyContainer.StateExited},
+			{ID: "badpull", Names: []string{"/rate-limited"}, State: mobyContainer.StateExited},
 		},
-		inspects: map[string]container.InspectResponse{
+		inspects: map[string]mobyContainer.InspectResponse{
 			oldID: {
 				ID:         oldID,
 				Image:      "sha256:old",
-				State:      &container.State{Running: false},
-				HostConfig: &container.HostConfig{},
-				Config: &container.Config{
+				State:      &mobyContainer.State{Running: false},
+				HostConfig: &mobyContainer.HostConfig{},
+				Config: &mobyContainer.Config{
 					Image:    "example/multi:latest",
 					Hostname: shortID,
 				},
-				NetworkSettings: &container.NetworkSettings{
-					Networks: map[string]*network.EndpointSettings{
+				NetworkSettings: &mobyContainer.NetworkSettings{
+					Networks: map[string]*mobyNetwork.EndpointSettings{
 						"alpha": {Aliases: []string{"multi-net", shortID}},
 						"beta":  {Aliases: []string{"multi-net", shortID}},
 					},
@@ -290,8 +292,8 @@ func TestUpdateStopped_PullStreamErrorMultiNetAndStaleIDCleanup(t *testing.T) {
 			"badpull": {
 				ID:     "badpull",
 				Image:  "sha256:old",
-				State:  &container.State{Running: false},
-				Config: &container.Config{Image: "example/limited:latest"},
+				State:  &mobyContainer.State{Running: false},
+				Config: &mobyContainer.Config{Image: "example/limited:latest"},
 			},
 		},
 		pulledIDs: map[string]string{
@@ -304,7 +306,7 @@ func TestUpdateStopped_PullStreamErrorMultiNetAndStaleIDCleanup(t *testing.T) {
 	}
 
 	u := &Updater{cli: fd}
-	res, err := u.UpdateStopped(context.Background(), Options{})
+	res, err := u.UpdateStopped(t.Context(), Options{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

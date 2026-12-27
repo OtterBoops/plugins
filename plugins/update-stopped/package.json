@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vp build"
+    "build": "vp build",
+    "check": "svelte-kit sync && svelte-check --fail-on-warnings"
   },
   "devDependencies": {
     "@getarcaneapp/ui": "3.5.0",
@@ -16,7 +17,9 @@
     "@tailwindcss/vite": "4.3.5",
     "bits-ui": "2.24.3",
     "svelte": "5.62.0",
+    "svelte-check": "4.8.2",
     "tailwindcss": "4.3.5",
+    "typescript": "6.0.3",
     "unplugin-icons": "24.0.1",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001"
   }

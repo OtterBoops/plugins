@@ -34,14 +34,17 @@ Each folder in `plugins/` is one plugin, and its name must match the plugin `ID`
 
 ## Verify the change
 
-You need Go 1.27+, Node.js 26, [Vite+](https://viteplus.dev) (`vp`), and `arcane-cli`.
+You need Go 1.27+, `golangci-lint`, Node.js 26, [Vite+](https://viteplus.dev) (`vp`), and `arcane-cli`.
 
 1. Run `vp install --frozen-lockfile`, or `vp install` after changing dependencies.
-2. Run `vp run -r build` to build every page.
-3. Run `go vet ./...` and `go test ./...` inside any plugin that has a `go.mod`.
-4. Run `arcane-cli plugin build ./plugins/<id>` to package one plugin, or `vp run generate` for the whole registry. Delete any ZIP this leaves in the repo root.
-5. For UI changes, upload the ZIP to a test Arcane and check light mode, dark mode, and a narrow window.
-6. Report what passed, what you observed, and what you couldn't verify.
+2. Run `vp run lint` and `vp run type-check` for the scripts and pages.
+3. Run `scripts/each-plugin.sh golangci-lint run ./...` and `scripts/each-plugin.sh go test ./...`. The script covers every plugin, with or without a `go.mod`. `.golangci.yml` is an exact copy of Arcane's, so change it there first and fix findings in the code.
+4. Run `vp run check:versions` to confirm that every plugin you changed has a higher `Version` than `main`.
+5. Run `arcane-cli plugin build ./plugins/<id>` to package one plugin, or `vp run generate` for the whole registry. Delete any ZIP this leaves in the repo root.
+6. For UI changes, upload the ZIP to a test Arcane and check light mode, dark mode, and a narrow window.
+7. Report what passed, what you observed, and what you couldn't verify.
+
+GitHub Actions runs steps 2 to 4 on pull requests, and Depot CI packages the registry. On `main`, Depot CI repeats steps 2 and 3 separately. A failed check never blocks the registry from building or deploying. Keep the `go` and `frontend` jobs in `.github/workflows/ci.yml` and `.depot/workflows/ci.yml` the same.
 
 ## Pull requests
 

@@ -35,7 +35,7 @@ func main() {
 	plugin.Register(plugin.Plugin{
 		ID:          "plugin-storage",
 		Name:        "Plugin storage",
-		Version:     "1.2.1",
+		Version:     "1.2.2",
 		Author:      "Arcane",
 		Description: "See how much disk space installed plugins use on each environment, broken down by platform.",
 		Frontend:    plugin.Frontend{Entry: "dist/index.html", Navigation: plugin.Navigation{Icon: "hard-drive"}},
@@ -63,8 +63,8 @@ func serveUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.MarshalWrite(w, found); err != nil {
-		log.Printf("write plugin usage: %v", err)
+	if writeErr := json.MarshalWrite(w, found); writeErr != nil {
+		log.Printf("write plugin usage: %v", writeErr)
 	}
 }
 
@@ -81,15 +81,15 @@ func measure(ctx context.Context) (report, error) {
 			continue
 		}
 		root := os.DirFS(filepath.Join("..", dir.Name()))
-		if _, err := fs.Stat(root, "plugin.yaml"); os.IsNotExist(err) {
+		if _, statErr := fs.Stat(root, "plugin.yaml"); os.IsNotExist(statErr) {
 			continue
-		} else if err != nil {
-			return report{}, err
+		} else if statErr != nil {
+			return report{}, statErr
 		}
 		item := usage{ID: dir.Name()}
-		err := fs.WalkDir(root, ".", func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
+		walkErr := fs.WalkDir(root, ".", func(path string, entry fs.DirEntry, entryErr error) error {
+			if entryErr != nil {
+				return entryErr
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -97,9 +97,9 @@ func measure(ctx context.Context) (report, error) {
 			if !entry.Type().IsRegular() {
 				return nil
 			}
-			info, err := entry.Info()
-			if err != nil {
-				return err
+			info, infoErr := entry.Info()
+			if infoErr != nil {
+				return infoErr
 			}
 			switch {
 			case path == "bin/"+target:
@@ -111,8 +111,8 @@ func measure(ctx context.Context) (report, error) {
 			}
 			return nil
 		})
-		if err != nil {
-			return report{}, err
+		if walkErr != nil {
+			return report{}, walkErr
 		}
 		packages = append(packages, item)
 	}

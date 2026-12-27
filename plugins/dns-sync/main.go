@@ -27,20 +27,6 @@ import (
 	"getarcane.dev/types/v3/plugin/web"
 )
 
-const (
-	synced    = "synced"
-	pending   = "pending"
-	exists    = "exists"
-	refused   = "refused"
-	failed    = "failed"
-	duplicate = "duplicate"
-	invalid   = "invalid"
-	noAddress = "no-ip"
-
-	otherMachine = "Published by another machine"
-	fullCheck    = 15 * time.Minute
-)
-
 type (
 	settings struct {
 		Server    string `json:"server"`
@@ -58,13 +44,13 @@ type (
 	}
 
 	container struct {
-		Names           []string `json:"names"`
 		NetworkSettings struct {
 			Networks map[string]struct {
 				IPv4 netip.Addr `json:"ipAddress"`
 				IPv6 netip.Addr `json:"globalIPv6Address"`
 			} `json:"networks"`
 		} `json:"networkSettings"`
+		Names []string `json:"names"`
 	}
 
 	record struct {
@@ -81,9 +67,23 @@ type (
 		Zone    string    `json:"zone"`
 		Problem string    `json:"problem"`
 		Records []record  `json:"records"`
-		cfg     settings
 		checked time.Time
+		cfg     settings
 	}
+)
+
+const (
+	synced    = "synced"
+	pending   = "pending"
+	exists    = "exists"
+	refused   = "refused"
+	failed    = "failed"
+	duplicate = "duplicate"
+	invalid   = "invalid"
+	noAddress = "no-ip"
+
+	otherMachine = "Published by another machine"
+	fullCheck    = 15 * time.Minute
 )
 
 var (
@@ -98,7 +98,7 @@ func main() {
 	plugin.Register(plugin.Plugin{
 		ID:      "dns-sync",
 		Name:    "DNS sync",
-		Version: "1.2.2",
+		Version: "1.2.3",
 		Author:  "Arcane",
 		Description: "Publish running containers in your DNS zone and remove them when they stop. " +
 			"Uses RFC 2136 updates with a TSIG key, and marks its records with DHCID (RFC 4701). Existing names are never changed.\n\n" +
@@ -471,8 +471,8 @@ func running(ctx plugin.Context) ([]container, error) {
 	var list struct {
 		Data []container `json:"data"`
 	}
-	if err := json.UnmarshalRead(resp.Body, &list); err != nil {
-		return nil, fmt.Errorf("list containers: %w", err)
+	if readErr := json.UnmarshalRead(resp.Body, &list); readErr != nil {
+		return nil, fmt.Errorf("list containers: %w", readErr)
 	}
 	return list.Data, nil
 }

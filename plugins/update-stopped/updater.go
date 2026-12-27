@@ -9,10 +9,58 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/mount"
-	"github.com/moby/moby/api/types/network"
-	"github.com/moby/moby/client"
+	mobyContainer "github.com/moby/moby/api/types/container"
+	mobyMount "github.com/moby/moby/api/types/mount"
+	mobyNetwork "github.com/moby/moby/api/types/network"
+	mobyClient "github.com/moby/moby/client"
+)
+
+type (
+	// dockerAPI is the minimal Docker Engine surface used by Updater (keeps tests simple).
+	dockerAPI interface {
+		ContainerList(ctx context.Context, options mobyClient.ContainerListOptions) (mobyClient.ContainerListResult, error)
+		ContainerInspect(ctx context.Context, containerID string, options mobyClient.ContainerInspectOptions) (mobyClient.ContainerInspectResult, error)
+		ContainerRename(ctx context.Context, containerID string, options mobyClient.ContainerRenameOptions) (mobyClient.ContainerRenameResult, error)
+		ContainerCreate(ctx context.Context, options mobyClient.ContainerCreateOptions) (mobyClient.ContainerCreateResult, error)
+		ContainerRemove(ctx context.Context, containerID string, options mobyClient.ContainerRemoveOptions) (mobyClient.ContainerRemoveResult, error)
+		NetworkConnect(ctx context.Context, networkID string, options mobyClient.NetworkConnectOptions) (mobyClient.NetworkConnectResult, error)
+		ImagePull(ctx context.Context, refStr string, options mobyClient.ImagePullOptions) (mobyClient.ImagePullResponse, error)
+		ImageInspect(ctx context.Context, imageID string, inspectOpts ...mobyClient.ImageInspectOption) (mobyClient.ImageInspectResult, error)
+		Close() error
+	}
+
+	Options struct {
+		Exclude    map[string]bool
+		OnProgress func(percent int, message string)
+		DryRun     bool
+	}
+
+	Result struct {
+		Updated []string
+		Skipped []string
+		Errors  []string
+	}
+
+	Updater struct {
+		cli dockerAPI
+	}
+
+	candidate struct {
+		id      string
+		name    string
+		inspect mobyContainer.InspectResponse
+		netDep  string // parent container ID or name if NetworkMode is "container:<ref>"
+	}
+
+	StoppedContainer struct {
+		Name        string `json:"name"`
+		Project     string `json:"project"`
+		Image       string `json:"image"`
+		ImageID     string `json:"imageId,omitempty"`
+		State       string `json:"state"`
+		Excluded    bool   `json:"excluded"`
+		LabelOptOut bool   `json:"labelOptOut"`
+	}
 )
 
 const (
@@ -22,41 +70,12 @@ const (
 	backupSuffix       = "-update-stopped-old"
 )
 
-// dockerAPI is the minimal Docker Engine surface used by Updater (keeps tests simple).
-type dockerAPI interface {
-	ContainerList(ctx context.Context, options client.ContainerListOptions) (client.ContainerListResult, error)
-	ContainerInspect(ctx context.Context, containerID string, options client.ContainerInspectOptions) (client.ContainerInspectResult, error)
-	ContainerRename(ctx context.Context, containerID string, options client.ContainerRenameOptions) (client.ContainerRenameResult, error)
-	ContainerCreate(ctx context.Context, options client.ContainerCreateOptions) (client.ContainerCreateResult, error)
-	ContainerRemove(ctx context.Context, containerID string, options client.ContainerRemoveOptions) (client.ContainerRemoveResult, error)
-	NetworkConnect(ctx context.Context, networkID string, options client.NetworkConnectOptions) (client.NetworkConnectResult, error)
-	ImagePull(ctx context.Context, refStr string, options client.ImagePullOptions) (client.ImagePullResponse, error)
-	ImageInspect(ctx context.Context, imageID string, inspectOpts ...client.ImageInspectOption) (client.ImageInspectResult, error)
-	Close() error
-}
-
-type Options struct {
-	Exclude    map[string]bool
-	DryRun     bool
-	OnProgress func(percent int, message string)
-}
-
-type Result struct {
-	Updated []string
-	Skipped []string
-	Errors  []string
-}
-
 func (r Result) Summary() string {
 	return fmt.Sprintf("%d updated, %d skipped, %d errors", len(r.Updated), len(r.Skipped), len(r.Errors))
 }
 
-type Updater struct {
-	cli dockerAPI
-}
-
 func NewDockerUpdater() (*Updater, error) {
-	cli, err := client.New(client.FromEnv)
+	cli, err := mobyClient.New(mobyClient.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("connect docker socket: %w", err)
 	}
@@ -67,38 +86,21 @@ func (u *Updater) Close() error {
 	return u.cli.Close()
 }
 
-type candidate struct {
-	id      string
-	name    string
-	inspect container.InspectResponse
-	netDep  string // parent container ID or name if NetworkMode is "container:<ref>"
-}
-
-type StoppedContainer struct {
-	Name        string `json:"name"`
-	Project     string `json:"project"`
-	Image       string `json:"image"`
-	ImageID     string `json:"imageId,omitempty"`
-	State       string `json:"state"`
-	Excluded    bool   `json:"excluded"`
-	LabelOptOut bool   `json:"labelOptOut"`
-}
-
 // ListStopped returns all stopped (created/exited) containers for the status UI without pulling images.
 func (u *Updater) ListStopped(ctx context.Context, exclude map[string]bool) ([]StoppedContainer, error) {
-	list, err := u.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	list, err := u.cli.ContainerList(ctx, mobyClient.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
 	var out []StoppedContainer
 	for _, c := range list.Items {
 		name := cleanName(c.Names)
-		if (c.State != container.StateExited && c.State != container.StateCreated) || strings.HasSuffix(name, backupSuffix) {
+		if (c.State != mobyContainer.StateExited && c.State != mobyContainer.StateCreated) || strings.HasSuffix(name, backupSuffix) {
 			continue
 		}
 		imgRef := c.Image
 		if isRawImageID(imgRef) {
-			if info, err := u.cli.ContainerInspect(ctx, c.ID, client.ContainerInspectOptions{}); err == nil && info.Container.Config != nil && info.Container.Config.Image != "" {
+			if info, inspectErr := u.cli.ContainerInspect(ctx, c.ID, mobyClient.ContainerInspectOptions{}); inspectErr == nil && info.Container.Config != nil && info.Container.Config.Image != "" {
 				imgRef = info.Container.Config.Image
 			}
 		}
@@ -123,7 +125,7 @@ func (u *Updater) ListStopped(ctx context.Context, exclude map[string]bool) ([]S
 func (u *Updater) UpdateStopped(ctx context.Context, opts Options) (Result, error) {
 	var res Result
 
-	list, err := u.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	list, err := u.cli.ContainerList(ctx, mobyClient.ContainerListOptions{All: true})
 	if err != nil {
 		return res, fmt.Errorf("list containers: %w", err)
 	}
@@ -131,16 +133,16 @@ func (u *Updater) UpdateStopped(ctx context.Context, opts Options) (Result, erro
 	var items []candidate
 	for _, c := range list.Items {
 		name := cleanName(c.Names)
-		if c.State != container.StateExited && c.State != container.StateCreated {
+		if c.State != mobyContainer.StateExited && c.State != mobyContainer.StateCreated {
 			continue
 		}
 		if shouldSkip(name, c.Labels, opts.Exclude) {
 			res.Skipped = append(res.Skipped, name)
 			continue
 		}
-		insp, err := u.cli.ContainerInspect(ctx, c.ID, client.ContainerInspectOptions{})
-		if err != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: inspect: %v", name, err))
+		insp, inspectErr := u.cli.ContainerInspect(ctx, c.ID, mobyClient.ContainerInspectOptions{})
+		if inspectErr != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: inspect: %v", name, inspectErr))
 			continue
 		}
 		info := insp.Container
@@ -168,9 +170,9 @@ func (u *Updater) UpdateStopped(ctx context.Context, opts Options) (Result, erro
 		newParentID, parentReplaced := replaced[item.netDep]
 		ref := item.inspect.Config.Image
 
-		pulledID, err := u.pullImage(ctx, ref)
-		if err != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: pull %s: %v", item.name, ref, err))
+		pulledID, pullErr := u.pullImage(ctx, ref)
+		if pullErr != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: pull %s: %v", item.name, ref, pullErr))
 			continue
 		}
 
@@ -181,9 +183,9 @@ func (u *Updater) UpdateStopped(ctx context.Context, opts Options) (Result, erro
 		}
 
 		// Re-check live state after the slow pull so we never clobber a container Sablier just woke up.
-		freshRes, err := u.cli.ContainerInspect(ctx, item.id, client.ContainerInspectOptions{})
-		if err != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: re-inspect: %v", item.name, err))
+		freshRes, inspectErr := u.cli.ContainerInspect(ctx, item.id, mobyClient.ContainerInspectOptions{})
+		if inspectErr != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: re-inspect: %v", item.name, inspectErr))
 			continue
 		}
 		fresh := freshRes.Container
@@ -197,9 +199,9 @@ func (u *Updater) UpdateStopped(ctx context.Context, opts Options) (Result, erro
 			continue
 		}
 
-		newID, err := u.recreateStopped(ctx, item.name, fresh, pulledID, newParentID)
-		if err != nil {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", item.name, err))
+		newID, recreateErr := u.recreateStopped(ctx, item.name, fresh, pulledID, newParentID)
+		if recreateErr != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", item.name, recreateErr))
 			continue
 		}
 		replaced[item.id] = newID
@@ -215,7 +217,7 @@ func (u *Updater) pullImage(ctx context.Context, ref string) (string, error) {
 	if strings.HasSuffix(ref, ":local") || strings.Contains(ref, "@sha256:") || isRawImageID(ref) {
 		return "", nil
 	}
-	rc, err := u.cli.ImagePull(ctx, ref, client.ImagePullOptions{})
+	rc, err := u.cli.ImagePull(ctx, ref, mobyClient.ImagePullOptions{})
 	if err != nil {
 		return "", err
 	}
@@ -234,7 +236,7 @@ func (u *Updater) pullImage(ctx context.Context, ref string) (string, error) {
 	return info.ID, nil
 }
 
-func (u *Updater) recreateStopped(ctx context.Context, name string, old container.InspectResponse, newImageID, newNetParentID string) (string, error) {
+func (u *Updater) recreateStopped(ctx context.Context, name string, old mobyContainer.InspectResponse, newImageID, newNetParentID string) (string, error) {
 	shortID := old.ID
 	if len(shortID) > 12 {
 		shortID = shortID[:12]
@@ -253,12 +255,12 @@ func (u *Updater) recreateStopped(ctx context.Context, name string, old containe
 		}
 	}
 
-	var hostCfg *container.HostConfig
+	var hostCfg *mobyContainer.HostConfig
 	if old.HostConfig != nil {
 		hc := *old.HostConfig
 		hc.Binds = preserveAnonymousVolumes(hc.Binds, hc.Mounts, old.Mounts)
 		if newNetParentID != "" {
-			hc.NetworkMode = container.NetworkMode("container:" + newNetParentID)
+			hc.NetworkMode = mobyContainer.NetworkMode("container:" + newNetParentID)
 		}
 		hostCfg = &hc
 	}
@@ -276,13 +278,13 @@ func (u *Updater) recreateStopped(ctx context.Context, name string, old containe
 
 	// Pass at most one network to ContainerCreate (Docker API < 1.44 rejects >1),
 	// then connect any extra networks after creation.
-	var createNetCfg *network.NetworkingConfig
+	var createNetCfg *mobyNetwork.NetworkingConfig
 	var extraNets []string
 	if len(endpoints) > 0 {
 		netNames := slices.Sorted(maps.Keys(endpoints))
 		primary := netNames[0]
-		createNetCfg = &network.NetworkingConfig{
-			EndpointsConfig: map[string]*network.EndpointSettings{
+		createNetCfg = &mobyNetwork.NetworkingConfig{
+			EndpointsConfig: map[string]*mobyNetwork.EndpointSettings{
 				primary: endpoints[primary],
 			},
 		}
@@ -290,11 +292,11 @@ func (u *Updater) recreateStopped(ctx context.Context, name string, old containe
 	}
 
 	backupName := name + backupSuffix
-	if _, err := u.cli.ContainerRename(ctx, old.ID, client.ContainerRenameOptions{NewName: backupName}); err != nil {
+	if _, err := u.cli.ContainerRename(ctx, old.ID, mobyClient.ContainerRenameOptions{NewName: backupName}); err != nil {
 		return "", fmt.Errorf("rename old container: %w", err)
 	}
 
-	created, err := u.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+	created, err := u.cli.ContainerCreate(ctx, mobyClient.ContainerCreateOptions{
 		Config:           &cfg,
 		HostConfig:       hostCfg,
 		NetworkingConfig: createNetCfg,
@@ -302,28 +304,28 @@ func (u *Updater) recreateStopped(ctx context.Context, name string, old containe
 	})
 	if err != nil {
 		// Roll back the rename so the original stopped container stays intact.
-		_, _ = u.cli.ContainerRename(ctx, old.ID, client.ContainerRenameOptions{NewName: name})
+		_, _ = u.cli.ContainerRename(ctx, old.ID, mobyClient.ContainerRenameOptions{NewName: name})
 		return "", fmt.Errorf("create container: %w", err)
 	}
 
 	for _, netName := range extraNets {
-		if _, err := u.cli.NetworkConnect(ctx, netName, client.NetworkConnectOptions{
+		if _, connectErr := u.cli.NetworkConnect(ctx, netName, mobyClient.NetworkConnectOptions{
 			Container:      created.ID,
 			EndpointConfig: endpoints[netName],
-		}); err != nil {
-			_, _ = u.cli.ContainerRemove(ctx, created.ID, client.ContainerRemoveOptions{Force: true})
-			_, _ = u.cli.ContainerRename(ctx, old.ID, client.ContainerRenameOptions{NewName: name})
-			return "", fmt.Errorf("connect network %s: %w", netName, err)
+		}); connectErr != nil {
+			_, _ = u.cli.ContainerRemove(ctx, created.ID, mobyClient.ContainerRemoveOptions{Force: true})
+			_, _ = u.cli.ContainerRename(ctx, old.ID, mobyClient.ContainerRenameOptions{NewName: name})
+			return "", fmt.Errorf("connect network %s: %w", netName, connectErr)
 		}
 	}
 
-	if _, err := u.cli.ContainerRemove(ctx, old.ID, client.ContainerRemoveOptions{}); err != nil {
-		return created.ID, fmt.Errorf("created %s but failed to remove backup %s: %w", created.ID, backupName, err)
+	if _, removeErr := u.cli.ContainerRemove(ctx, old.ID, mobyClient.ContainerRemoveOptions{}); removeErr != nil {
+		return created.ID, fmt.Errorf("created %s but failed to remove backup %s: %w", created.ID, backupName, removeErr)
 	}
 	return created.ID, nil
 }
 
-func preserveAnonymousVolumes(binds []string, hcMounts []mount.Mount, active []container.MountPoint) []string {
+func preserveAnonymousVolumes(binds []string, hcMounts []mobyMount.Mount, active []mobyContainer.MountPoint) []string {
 	out := slices.Clone(binds)
 	seen := make(map[string]bool, len(out)+len(hcMounts))
 	for _, b := range out {
@@ -338,7 +340,7 @@ func preserveAnonymousVolumes(binds []string, hcMounts []mount.Mount, active []c
 		}
 	}
 	for _, m := range active {
-		if m.Type != mount.TypeVolume || m.Name == "" || m.Destination == "" || seen[m.Destination] {
+		if m.Type != mobyMount.TypeVolume || m.Name == "" || m.Destination == "" || seen[m.Destination] {
 			continue
 		}
 		spec := m.Name + ":" + m.Destination
@@ -351,11 +353,11 @@ func preserveAnonymousVolumes(binds []string, hcMounts []mount.Mount, active []c
 	return out
 }
 
-func buildEndpointSettings(ns *container.NetworkSettings, shortID string) map[string]*network.EndpointSettings {
+func buildEndpointSettings(ns *mobyContainer.NetworkSettings, shortID string) map[string]*mobyNetwork.EndpointSettings {
 	if ns == nil || len(ns.Networks) == 0 {
 		return nil
 	}
-	endpoints := make(map[string]*network.EndpointSettings, len(ns.Networks))
+	endpoints := make(map[string]*mobyNetwork.EndpointSettings, len(ns.Networks))
 	for netName, ep := range ns.Networks {
 		if ep == nil {
 			continue
@@ -400,7 +402,7 @@ func shouldSkip(name string, labels map[string]string, exclude map[string]bool) 
 	return false
 }
 
-func networkParentID(hc *container.HostConfig) string {
+func networkParentID(hc *mobyContainer.HostConfig) string {
 	if hc == nil {
 		return ""
 	}
@@ -460,7 +462,7 @@ func isRawImageID(ref string) bool {
 	// 12+ hex chars with no ":" or "/" (like "7743465f7013").
 	if len(ref) >= 12 && !strings.ContainsAny(ref, ":/") {
 		for _, r := range ref {
-			if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
 				return false
 			}
 		}
