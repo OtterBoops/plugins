@@ -2,11 +2,9 @@ package main
 
 import (
 	"errors"
-	"net"
 	"net/netip"
 	"testing"
 	"time"
-	"uuid"
 
 	"github.com/miekg/dns"
 )
@@ -34,7 +32,6 @@ func TestPointers(t *testing.T) {
 }
 
 func TestReverseZone(t *testing.T) {
-	const secret = "c2VjcmV0"
 	soa := func(zone, mbox string) dns.RR {
 		return &dns.SOA{
 			Hdr:  header(zone, dns.TypeSOA),
@@ -55,34 +52,13 @@ func TestReverseZone(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			listener, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			fake := &dns.Server{
-				Listener:   listener,
-				TsigSecret: map[string]string{"key.": secret},
-				Handler: dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
-					reply := new(dns.Msg).SetRcode(req, dns.RcodeNameError)
-					reply.Authoritative = tt.authoritative
-					reply.Ns = []dns.RR{tt.soa}
-					reply.SetTsig("key.", dns.HmacSHA256, 300, time.Now().Unix())
-					_ = w.WriteMsg(reply)
-				}),
-			}
-			go func() { _ = fake.ActivateAndServe() }()
-			t.Cleanup(func() { _ = fake.Shutdown() })
-
-			srv, err := dial(t.Context(), settings{
-				Server:    listener.Addr().String(),
-				Key:       "key.",
-				Secret:    secret,
-				Algorithm: dns.HmacSHA256,
-			}, uuid.New())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = srv.conn.Close() }()
+			srv := fakeServer(t, func(w dns.ResponseWriter, req *dns.Msg) {
+				reply := new(dns.Msg).SetRcode(req, dns.RcodeNameError)
+				reply.Authoritative = tt.authoritative
+				reply.Ns = []dns.RR{tt.soa}
+				reply.SetTsig("key.", dns.HmacSHA256, 300, time.Now().Unix())
+				_ = w.WriteMsg(reply)
+			})
 			got, err := srv.zone(t.Context(), "20.1.168.192.in-addr.arpa.")
 			if rejected, _ := errors.AsType[rejection](err); got != tt.want || (tt.want == "") != (rejected.State == noZone) {
 				t.Errorf("got %q, %v, want %q", got, err, tt.want)

@@ -284,7 +284,7 @@
               </Select.Root>
             </div>
             <div class="flex items-center justify-between gap-8">
-              {@render label("reverse", "Reverse DNS", "Also publishes a PTR record for each address. The key needs access to your reverse zones. Addresses shared by several containers are skipped.")}
+              {@render label("reverse", "Reverse DNS", "Also publishes a PTR record for each address. The key must be allowed to update PTR and DHCID records in your reverse zones. Addresses shared by several containers are skipped.")}
               <Switch id="reverse" aria-describedby="reverse-help" bind:checked={form.reverse} />
             </div>
           </div>

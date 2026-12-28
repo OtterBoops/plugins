@@ -59,7 +59,7 @@ func dial(ctx context.Context, cfg settings, id uuid.UUID) (*server, error) {
 	}, nil
 }
 
-// publish follows the conflict rules of RFC 4703. Only a name with this machine's DHCID is ever changed.
+// publish follows the conflict rules of RFC 4703 in the same order as Kea: add an unused name, else replace one with this machine's DHCID.
 // Prerequisites make each step atomic on the server, so records from anyone else stay untouched.
 func (s *server) publish(ctx context.Context, item record) error {
 	name := item.Name
@@ -67,32 +67,20 @@ func (s *server) publish(ctx context.Context, item record) error {
 	if err != nil {
 		return err
 	}
-	// An update without changes tests the current records and leaves the zone serial alone.
-	check := new(dns.Msg).SetUpdate(zone)
-	check.Used(append(values(item), s.dhcid(name)))
-	for _, rrtype := range managed(name) {
-		if !slices.ContainsFunc(values(item), func(rr dns.RR) bool { return rr.Header().Rrtype == rrtype }) {
-			check.RRsetNotUsed(sets(name, rrtype))
-		}
-	}
-	if rcode, checkErr := s.send(ctx, check); checkErr != nil || rcode == dns.RcodeSuccess {
-		return checkErr
+	create := new(dns.Msg).SetUpdate(zone)
+	create.NameNotUsed(sets(name, dns.TypeANY))
+	create.Insert(append(values(item), s.dhcid(name)))
+	rcode, err := s.send(ctx, create)
+	if err != nil || rcode != dns.RcodeYXDomain {
+		return result(rcode, err)
 	}
 
 	replace := new(dns.Msg).SetUpdate(zone)
 	replace.Used([]dns.RR{s.dhcid(name)})
 	replace.RemoveRRset(sets(name, managed(name)...))
 	replace.Insert(values(item))
-	rcode, err := s.send(ctx, replace)
+	rcode, err = s.send(ctx, replace)
 	if err != nil || rcode != dns.RcodeNXRrset {
-		return result(rcode, err)
-	}
-
-	create := new(dns.Msg).SetUpdate(zone)
-	create.NameNotUsed(sets(name, dns.TypeANY))
-	create.Insert(append(values(item), s.dhcid(name)))
-	rcode, err = s.send(ctx, create)
-	if err != nil || rcode != dns.RcodeYXDomain {
 		return result(rcode, err)
 	}
 

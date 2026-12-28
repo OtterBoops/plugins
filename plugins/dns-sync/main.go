@@ -88,7 +88,8 @@ const (
 	noZone    = "no-zone"
 
 	otherMachine = "Published by another machine"
-	fullCheck    = 15 * time.Minute
+	// blockedRetry is how often names that someone else uses and addresses without a reverse zone are tried again.
+	blockedRetry = 15 * time.Minute
 )
 
 var (
@@ -103,10 +104,11 @@ func main() {
 	plugin.Register(plugin.Plugin{
 		ID:      "dns-sync",
 		Name:    "DNS sync",
-		Version: "1.3.0",
+		Version: "1.4.0",
 		Author:  "Arcane",
 		Description: "Publish running containers in your DNS zone and remove them when they stop. " +
-			"Uses RFC 2136 updates with a TSIG key, and marks its records with DHCID (RFC 4701). Existing names are never changed.\n\n" +
+			"Uses RFC 2136 updates with a TSIG key, and marks its records with DHCID (RFC 4701). Existing names are never changed. " +
+			"Records are only sent when a container changes. Use \"Sync now\" to restore records that were removed on the server.\n\n" +
 			"Allow background access, then set the server, zone and key on the plugin's page. " +
 			"The key must be allowed to update A, AAAA and DHCID records. " +
 			"For reverse DNS, it must also be allowed to update PTR and DHCID records in your reverse zones.\n\n" +
@@ -258,8 +260,12 @@ func sync(ctx plugin.Context, full bool) {
 	}
 	checked := time.Now()
 	var settled map[string]record
-	if previous := last.Load(); !full && previous != nil && time.Since(previous.checked) < fullCheck && reflect.DeepEqual(previous.cfg, cfg) {
-		checked, settled = previous.checked, previous.settled()
+	if previous := last.Load(); !full && previous != nil && reflect.DeepEqual(previous.cfg, cfg) {
+		retry := time.Since(previous.checked) >= blockedRetry
+		if !retry {
+			checked = previous.checked
+		}
+		settled = previous.settled(retry)
 	}
 	if err == nil {
 		records, err = reconcile(ctx, cfg, settled)
@@ -295,10 +301,12 @@ func (s *status) issues() string {
 	return strings.Join(issues, "; ")
 }
 
-func (s *status) settled() map[string]record {
+// settled returns the records that need no update. Like Kea, a published record is only sent again when it changes.
+func (s *status) settled(retry bool) map[string]record {
 	records := make(map[string]record, len(s.Records))
 	for _, item := range s.Records {
-		if item.State == synced || item.State == noZone || (item.State == exists && item.Detail != otherMachine) {
+		blocked := item.State == noZone || (item.State == exists && item.Detail != otherMachine)
+		if item.State == synced || (blocked && !retry) {
 			records[item.Name] = item
 		}
 	}
